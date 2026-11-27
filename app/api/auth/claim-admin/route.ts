@@ -13,6 +13,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Too many requests.' }, { status: 429 })
   }
   try {
+    if (
+      process.env.VERCEL &&
+      (!process.env.SESSION_SECRET?.trim() || !process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim())
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            'Vercel serverless hosting requires SESSION_SECRET and ADMIN_BOOTSTRAP_PASSWORD in Vercel Project Settings -> Environment Variables for password-based admin login, or sign in with Google (nexustech8601@gmail.com) after adding your domain in Firebase Console -> Authentication -> Settings -> Authorized domains.',
+        },
+        { status: 400 },
+      )
+    }
     const body = await req.json()
     const parsed = schema.safeParse(body)
     if (!parsed.success) {

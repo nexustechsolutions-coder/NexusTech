@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { buildSessionCookieHeader } from '@/lib/server/auth'
+import { buildFirebaseTokenCookieHeader, buildSessionCookieHeader } from '@/lib/server/auth'
 
 export async function POST(req: NextRequest) {
   const res = NextResponse.json({ ok: true })
-  res.headers.set('Set-Cookie', buildSessionCookieHeader('', req, true))
+  res.headers.append('Set-Cookie', buildSessionCookieHeader('', req, true))
+  res.headers.append('Set-Cookie', buildFirebaseTokenCookieHeader('', req, true))
   return res
 }

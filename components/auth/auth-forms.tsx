@@ -22,8 +22,22 @@ export function LoginForm({
   const [loading, setLoading] = useState(false)
 
   const [showAdminClaim, setShowAdminClaim] = useState(false)
+  const [isClaimed, setIsClaimed] = useState(adminClaimed)
   const [claimPassword, setClaimPassword] = useState('')
   const [claimLoading, setClaimLoading] = useState(false)
+
+  function formatGoogleAuthError(err: unknown, fallback: string): string {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : ''
+    const message = err instanceof Error ? err.message : fallback
+    if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain'
+      return `Google sign-in is blocked because "${host}" is not yet in Firebase Authorized Domains. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains, then try again.`
+    }
+    return message || fallback
+  }
 
   function routeAfterAuth(role: string) {
     if (nextUrl && nextUrl.startsWith('/')) {
@@ -52,6 +66,14 @@ export function LoginForm({
         setError(data.error || 'Sign in failed.')
         return
       }
+      const verifyRes = await fetch('/api/auth/login', { cache: 'no-store' })
+      const verifyData = await verifyRes.json().catch(() => ({}))
+      if (!verifyData?.user) {
+        setError(
+          'Credentials matched, but your session cookie could not be verified across server instances. Set SESSION_SECRET in your Vercel Environment Variables, or sign in with Google.',
+        )
+        return
+      }
       routeAfterAuth(data.user.activeRole)
     } catch {
       setError('Network error while signing in.')
@@ -67,7 +89,7 @@ export function LoginForm({
       const { user } = await signInWithGoogle()
       routeAfterAuth(user.activeRole)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign in failed.')
+      setError(formatGoogleAuthError(err, 'Google sign in failed.'))
     } finally {
       setLoading(false)
     }
@@ -85,7 +107,23 @@ export function LoginForm({
       })
       const data = await res.json()
       if (!res.ok) {
+        if (typeof data.error === 'string' && data.error.toLowerCase().includes('already been claimed')) {
+          setIsClaimed(true)
+          setShowAdminClaim(false)
+          setEmail('nexustech8601@gmail.com')
+        }
         setError(data.error || 'Unable to claim administrator account.')
+        return
+      }
+      setIsClaimed(true)
+      setShowAdminClaim(false)
+      setEmail('nexustech8601@gmail.com')
+      const verifyRes = await fetch('/api/auth/login', { cache: 'no-store' })
+      const verifyData = await verifyRes.json().catch(() => ({}))
+      if (!verifyData?.user) {
+        setError(
+          'Admin password was saved, but the session cookie could not be verified across server instances. Set SESSION_SECRET and ADMIN_BOOTSTRAP_PASSWORD in Vercel Environment Variables, or sign in with Google (nexustech8601@gmail.com).',
+        )
         return
       }
       routeAfterAuth('admin')
@@ -164,7 +202,7 @@ export function LoginForm({
         Continue with Google
       </Button>
 
-      {!adminClaimed && (
+      {!isClaimed && (
         <div className="rounded-xl border bg-muted/50 p-3">
           {!showAdminClaim ? (
             <button
@@ -243,7 +281,19 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
       else router.push(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
       router.refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign up failed.')
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : ''
+      const message = err instanceof Error ? err.message : 'Google sign up failed.'
+      if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain'
+        setError(
+          `Google sign-in is blocked because "${host}" is not yet in Firebase Authorized Domains. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains, then try again.`,
+        )
+      } else {
+        setError(message)
+      }
     } finally {
       setLoading(false)
     }

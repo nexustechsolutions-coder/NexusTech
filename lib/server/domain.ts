@@ -7,11 +7,13 @@ import { dispatchNotificationMessage } from '@/lib/integrations/notifications'
 import { LEGACY_DEMO_ID_SET } from '@/lib/legacy-demo-ids'
 import { initiateGatewayCheckout } from '@/lib/integrations/payments'
 import {
+  getRawFirebaseToken,
   getRawSessionToken,
   hashPassword,
   verifyPassword,
   verifySessionToken,
 } from './auth'
+import { verifyFirebaseIdToken } from './firebase-token'
 import { getStore, persistStore } from './store'
 import type {
   AppRole,
@@ -89,13 +91,31 @@ export function pushNotification(params: {
 
 export async function getAuthenticatedUser(req?: NextRequest): Promise<User | null> {
   const token = await getRawSessionToken(req)
-  if (!token) return null
-  const payload = verifySessionToken(token)
-  if (!payload) return null
-  const store = getStore()
-  const user = store.users.find((u) => u.id === payload.userId)
-  if (!user || user.isSuspended) return null
-  return user
+  if (token) {
+    const payload = verifySessionToken(token)
+    if (payload) {
+      const store = getStore()
+      const user = store.users.find((u) => u.id === payload.userId)
+      if (user && !user.isSuspended) return user
+    }
+  }
+
+  const fbToken =
+    (await getRawFirebaseToken(req)) ??
+    (token && token.split('.').length === 3 ? token : null)
+  if (!fbToken) return null
+
+  try {
+    const decoded = await verifyFirebaseIdToken(fbToken)
+    const user = upsertFirebaseUser({
+      uid: decoded.uid,
+      email: decoded.email,
+      fullName: decoded.name,
+    })
+    return user.isSuspended ? null : user
+  } catch {
+    return null
+  }
 }
 
 export function isAdminClaimed(): boolean {

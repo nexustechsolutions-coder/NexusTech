@@ -1,7 +1,7 @@
 'use client'
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth'
+import { onIdTokenChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth'
 import { auth, googleProvider, testConnection } from '@/lib/firebase/client'
 import {
   ensureFirebaseUserDocs,
@@ -68,6 +68,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const syncedUidRef = useRef<string | null>(null)
+  const lastSyncedTokenRef = useRef<string | null>(null)
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rawFetchRef = useRef<typeof window.fetch | null>(null)
 
@@ -87,6 +88,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const hydrateForUser = useCallback(async (fbUser: FirebaseUser, intendedRole?: 'student' | 'tutor') => {
     const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
     const idToken = await fbUser.getIdToken()
+    lastSyncedTokenRef.current = idToken
     const sessionRes = await nativeFetch('/api/auth/firebase-session', {
       method: 'POST',
       headers: {
@@ -157,6 +159,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const signOutFirebase = useCallback(async () => {
     syncedUidRef.current = null
+    lastSyncedTokenRef.current = null
     await signOut(auth)
   }, [])
 
@@ -184,15 +187,39 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       }
     })()
 
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+    const unsubscribe = onIdTokenChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser)
       setAuthReady(true)
-      if (fbUser && fbUser.emailVerified && syncedUidRef.current !== fbUser.uid) {
+      if (!fbUser) {
+        syncedUidRef.current = null
+        lastSyncedTokenRef.current = null
+        return
+      }
+      if (!fbUser.emailVerified) return
+      if (syncedUidRef.current !== fbUser.uid) {
         syncedUidRef.current = fbUser.uid
         try {
           await hydrateForUser(fbUser)
         } catch (err) {
           console.error('Firebase session sync error:', err)
+        }
+      } else {
+        try {
+          const freshToken = await fbUser.getIdToken()
+          if (freshToken && freshToken !== lastSyncedTokenRef.current) {
+            lastSyncedTokenRef.current = freshToken
+            const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+            await nativeFetch('/api/auth/firebase-session', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${freshToken}`,
+              },
+              body: '{}',
+            })
+          }
+        } catch (err) {
+          console.error('Firebase token refresh sync error:', err)
         }
       }
     })

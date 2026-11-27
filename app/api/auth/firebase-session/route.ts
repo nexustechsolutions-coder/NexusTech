@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { buildSessionCookieHeader, sanitizeUser, signSessionToken } from '@/lib/server/auth'
+import {
+  buildFirebaseTokenCookieHeader,
+  buildSessionCookieHeader,
+  sanitizeUser,
+  signSessionToken,
+} from '@/lib/server/auth'
 import { upsertFirebaseUser } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
 
@@ -42,7 +47,8 @@ export async function POST(req: NextRequest) {
       user: sanitizeUser(user),
       isAdminEmail: decoded.email === 'nexustech8601@gmail.com',
     })
-    res.headers.set('Set-Cookie', buildSessionCookieHeader(sessionToken, req))
+    res.headers.append('Set-Cookie', buildSessionCookieHeader(sessionToken, req))
+    res.headers.append('Set-Cookie', buildFirebaseTokenCookieHeader(idToken, req))
     return res
   } catch (err) {
     return NextResponse.json(

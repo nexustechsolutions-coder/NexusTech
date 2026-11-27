@@ -4,6 +4,7 @@ import type { NextRequest } from 'next/server'
 import type { AppRole, User } from '@/lib/types'
 
 const SESSION_COOKIE = 'nexus_session'
+const FB_TOKEN_COOKIE = 'nexus_fb_token'
 
 declare global {
   var __nexusSessionSecret: string | undefined
@@ -89,6 +90,26 @@ export function buildSessionCookieHeader(token: string, req?: NextRequest, clear
   return parts.join('; ')
 }
 
+export function buildFirebaseTokenCookieHeader(idToken: string, req?: NextRequest, clear = false): string {
+  const isHttps =
+    req?.headers.get('x-forwarded-proto') === 'https' ||
+    req?.url?.startsWith('https://') ||
+    process.env.NODE_ENV === 'production'
+  const maxAge = clear ? 0 : 60 * 60
+  const parts = [
+    `${FB_TOKEN_COOKIE}=${clear ? '' : idToken}`,
+    'Path=/',
+    `Max-Age=${maxAge}`,
+    'HttpOnly',
+  ]
+  if (isHttps) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned')
+  } else {
+    parts.push('SameSite=Lax')
+  }
+  return parts.join('; ')
+}
+
 export async function getRawSessionToken(req?: NextRequest): Promise<string | null> {
   if (req) {
     const authHeader = req.headers.get('authorization')
@@ -101,6 +122,19 @@ export async function getRawSessionToken(req?: NextRequest): Promise<string | nu
   try {
     const cookieStore = await cookies()
     return cookieStore.get(SESSION_COOKIE)?.value ?? null
+  } catch {
+    return null
+  }
+}
+
+export async function getRawFirebaseToken(req?: NextRequest): Promise<string | null> {
+  if (req) {
+    const cookieVal = req.cookies.get(FB_TOKEN_COOKIE)?.value
+    if (cookieVal) return cookieVal
+  }
+  try {
+    const cookieStore = await cookies()
+    return cookieStore.get(FB_TOKEN_COOKIE)?.value ?? null
   } catch {
     return null
   }
