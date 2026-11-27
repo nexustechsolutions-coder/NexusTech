@@ -1,0 +1,15 @@
+import { AdminTutorsClient } from '@/components/portal/admin-client'
+import { getStore } from '@/lib/server/store'
+
+export default async function AdminTutorsPage() {
+  const store = getStore()
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <h1 className="text-2xl font-bold">Verified Tutors Directory</h1>
+        <p className="text-sm text-muted-foreground">Manage approved educators and suspend or reinstate profiles.</p>
+      </div>
+      <AdminTutorsClient tutors={store.tutorProfiles} />
+    </div>
+  )
+}

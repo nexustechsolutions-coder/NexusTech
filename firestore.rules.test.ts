@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+
+const rulesPath = path.resolve('firestore.rules')
+const blueprintPath = path.resolve('firebase-blueprint.json')
+
+const rulesSource = fs.existsSync(rulesPath) ? fs.readFileSync(rulesPath, 'utf8') : ''
+const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf8')) as {
+  firestore: Record<string, { schema: { $ref: string }; description: string }>
+}
+
+const dirtyDozenPayloads = [
+  { name: 'Unverified Email Write', check: 'request.auth.token.email_verified == true' },
+  { name: 'Self-Role Escalation on Registration', check: "incoming().roles == ['student']" },
+  { name: 'Admin Email Spoofing', check: "request.auth.token.email_verified == true && request.auth.token.email == 'nexustech8601@gmail.com'" },
+  { name: 'Cross-User PII Read', check: 'match /private/{docId}' },
+  { name: 'Shadow Ghost Field Injection', check: '.keys().hasOnly(' },
+  { name: 'ID Poisoning Attack', check: 'isValidId(' },
+  { name: 'Unbounded Array / Payload Exhaustion', check: '.size() <=' },
+  { name: 'Orphaned Subcollection Write', check: 'exists(/databases/$(database)/documents/courses/$(courseId))' },
+  { name: 'Unauthorized Message Injection', check: 'exists(/databases/$(database)/documents/conversations/$(conversationId)/members/$(request.auth.uid))' },
+  { name: 'Client Timestamp Forgery', check: 'request.time' },
+  { name: 'Terminal State Re-opening', check: "existing().status != 'published'" },
+  { name: 'Blanket List Scraping', check: 'resource.data.studentId == request.auth.uid' },
+]
+
+test('Firestore Rules enforce all Phase 1 blueprint collections and Dirty Dozen security invariants', () => {
+  assert.ok(rulesSource.includes("rules_version = '2';"), 'Must declare rules_version = 2')
+  assert.ok(
+    rulesSource.includes('match /{document=**} {\n      allow read, write: if false;\n    }'),
+    'Must start with global default-deny safety net',
+  )
+
+  // Every collection in firebase-blueprint.json must have an explicit match block
+  for (const collectionPath of Object.keys(blueprint.firestore)) {
+    const segment = collectionPath.split('/')[1]
+    assert.ok(rulesSource.includes(segment), `Missing rules coverage for collection ${collectionPath}`)
+  }
+
+  // Every Dirty Dozen guard must be present in production rules
+  for (const payload of dirtyDozenPayloads) {
+    assert.ok(rulesSource.includes(payload.check), `Missing guard for Dirty Dozen case: ${payload.name}`)
+  }
+})

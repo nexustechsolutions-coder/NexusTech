@@ -1,0 +1,398 @@
+import type { FieldValue } from 'firebase/firestore'
+import type {
+  Assessment,
+  AssessmentAttempt,
+  AuditLogEntry,
+  Certificate,
+  CommissionAgreement,
+  Complaint,
+  Conversation,
+  Course,
+  CourseQuestion,
+  CourseResource,
+  Enrollment,
+  LiveClass,
+  PaymentTransaction,
+  PlatformSettings,
+  StudentProfile,
+  TutorApplication,
+  TutorEarning,
+  TutorProfile,
+  TutorReview,
+  User,
+} from '@/lib/types'
+
+export function clampStr(value: unknown, maxLen: number, fallback = ''): string {
+  const s = typeof value === 'string' ? value : fallback
+  return s.length > maxLen ? s.slice(0, maxLen) : s
+}
+
+export function clampId(value: unknown, fallback = 'id'): string {
+  const raw = clampStr(value, 128, fallback).replace(/[^a-zA-Z0-9_-]/g, '-')
+  return raw.length > 0 ? raw : fallback
+}
+
+export function clampStrList(value: unknown, maxItems: number, maxItemLen = 120): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((v): v is string => typeof v === 'string')
+    .slice(0, maxItems)
+    .map((v) => clampStr(v, maxItemLen))
+}
+
+export function toFirestoreUserPublic(user: User, ts: FieldValue, isCreate: boolean) {
+  return {
+    uid: clampId(user.id),
+    fullName: clampStr(user.fullName || 'Learner', 120, 'Learner'),
+    roles: user.roles.slice(0, 3),
+    activeRole: user.activeRole,
+    isSuspended: Boolean(user.isSuspended),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreUserPrivate(
+  user: User,
+  profile: StudentProfile | undefined,
+  ts: FieldValue,
+  isCreate: boolean,
+) {
+  return {
+    userId: clampId(user.id),
+    email: clampStr(user.email, 254),
+    phone: clampStr(user.phone || '', 32),
+    educationLevel: profile?.educationLevel || 'Senior School',
+    isMinor: Boolean(profile?.isMinor),
+    ...(profile?.guardian ? { guardian: profile.guardian } : {}),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreTutorProfile(profile: TutorProfile, ts: FieldValue, isCreate: boolean) {
+  return {
+    userId: clampId(profile.userId),
+    slug: clampId(profile.slug || profile.userId),
+    name: clampStr(profile.name, 120, 'Tutor'),
+    title: clampStr(profile.title, 160, 'Verified Tutor'),
+    verified: Boolean(profile.verified),
+    suspended: Boolean(profile.suspended),
+    subjects: clampStrList(profile.subjects, 20, 80),
+    levels: clampStrList(profile.levels, 5, 40),
+    bio: clampStr(profile.bio, 2000),
+    methodology: clampStr(profile.methodology, 2000),
+    qualifications: clampStrList(profile.qualifications, 20, 160),
+    experienceYears: Math.max(0, Math.min(80, Number(profile.experienceYears || 0))),
+    rating: Math.max(0, Math.min(5, Number(profile.rating || 5))),
+    reviewCount: Math.max(0, Number(profile.reviewCount || 0)),
+    availability: profile.availability || 'Flexible',
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreTutorApplication(app: TutorApplication, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(app.id),
+    userId: clampId(app.userId),
+    fullLegalName: clampStr(app.fullLegalName, 140, 'Applicant'),
+    email: clampStr(app.email, 254),
+    phone: clampStr(app.phone || '', 32),
+    residentialAddress: clampStr(app.residentialAddress || '', 300),
+    idNumber: clampStr(app.idNumber || '', 64),
+    teachingType: app.teachingType || 'Academic School',
+    teachesMinors: Boolean(app.teachesMinors),
+    tscNumber: clampStr(app.tscNumber || '', 64),
+    experienceYears: Math.max(0, Math.min(80, Number(app.experienceYears || 0))),
+    qualificationsSummary: clampStr(app.qualificationsSummary || '', 2000),
+    referencesSummary: clampStr(app.referencesSummary || '', 1000),
+    subjects: clampStrList(app.subjects, 20, 80),
+    levels: clampStrList(app.levels, 5, 40),
+    status: app.status,
+    reviewerNotes: clampStr(app.reviewerNotes || '', 1000),
+    identityVerified: Boolean(app.identityVerified),
+    qualificationsVerified: Boolean(app.qualificationsVerified),
+    safeguardingVerified: Boolean(app.safeguardingVerified),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreCourse(course: Course, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(course.id),
+    tutorId: clampId(course.tutorId),
+    title: clampStr(course.title, 180, 'Untitled Course'),
+    subject: clampStr(course.subject, 80, 'General'),
+    level: course.level || 'Senior School',
+    summary: clampStr(course.summary, 2000),
+    methodology: clampStr(course.methodology, 2000),
+    objectives: clampStrList(course.objectives, 20, 200),
+    modules: (course.modules || []).slice(0, 40),
+    assessmentApproach: clampStr(course.assessmentApproach, 1000),
+    plans: (course.plans || []).slice(0, 10),
+    status: course.status,
+    enrolledCount: Math.max(0, Number(course.enrolledCount || 0)),
+    liveClassesPerWeek: Math.max(0, Math.min(21, Number(course.liveClassesPerWeek || 0))),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreCourseResource(res: CourseResource, tutorId: string, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(res.id),
+    courseId: clampId(res.courseId),
+    tutorId: clampId(tutorId),
+    title: clampStr(res.title, 180, 'Resource'),
+    description: clampStr(res.description, 1000),
+    kind: res.kind,
+    fileName: clampStr(res.fileName, 200, 'file'),
+    mimeType: clampStr(res.mimeType, 100, 'application/octet-stream'),
+    sizeBytes: Math.max(0, Number(res.sizeBytes || 0)),
+    storagePath: clampStr(res.storagePath, 300),
+    position: Math.max(0, Number(res.position || 0)),
+    isPublished: Boolean(res.isPublished),
+    isPreview: Boolean(res.isPreview),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreCommissionAgreement(ag: CommissionAgreement, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(ag.id),
+    tutorId: clampId(ag.tutorId),
+    tutorName: clampStr(ag.tutorName, 120, 'Tutor'),
+    version: Math.max(1, Number(ag.version || 1)),
+    platformPercent: Number(ag.platformPercent),
+    tutorPercent: Number(ag.tutorPercent),
+    applicableServices: clampStr(ag.applicableServices, 300, 'Courses and live classes'),
+    status: ag.status,
+    effectiveFrom: clampStr(ag.effectiveFrom || new Date().toISOString(), 64),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestorePayment(tx: PaymentTransaction, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(tx.id),
+    studentId: clampId(tx.studentId),
+    courseId: clampId(tx.courseId),
+    coursePlanId: clampStr(tx.coursePlanId, 128, 'plan'),
+    planLabel: clampStr(tx.planLabel, 120, 'Plan'),
+    provider: tx.provider,
+    providerReference: clampStr(tx.providerReference, 160, 'ref'),
+    idempotencyKey: clampStr(tx.idempotencyKey, 160, tx.id),
+    amountMinor: Math.max(0, Number(tx.amountMinor || 0)),
+    feesMinor: Math.max(0, Number(tx.feesMinor || 0)),
+    currency: 'KES',
+    status: tx.status,
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreEnrollment(enr: Enrollment, tutorId: string, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(enr.id),
+    studentId: clampId(enr.studentId),
+    tutorId: clampId(tutorId),
+    courseId: clampId(enr.courseId),
+    planId: clampStr(enr.planId, 128, 'plan'),
+    planLabel: clampStr(enr.planLabel, 120, 'Plan'),
+    paymentId: clampStr(enr.paymentId, 128, 'pay'),
+    status: enr.status,
+    startsAt: clampStr(enr.startsAt, 64),
+    expiresAt: clampStr(enr.expiresAt, 64),
+    completedLessonIds: clampStrList(enr.completedLessonIds, 200, 128),
+    expiryNotified: Boolean(enr.expiryNotified),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreTutorEarning(e: TutorEarning, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(e.id),
+    paymentId: clampId(e.paymentId),
+    courseId: clampId(e.courseId),
+    tutorId: clampId(e.tutorId),
+    agreementId: clampId(e.agreementId),
+    agreementVersion: Number(e.agreementVersion || 1),
+    platformPercent: Number(e.platformPercent),
+    tutorPercent: Number(e.tutorPercent),
+    grossMinor: Math.max(0, Number(e.grossMinor || 0)),
+    feesMinor: Math.max(0, Number(e.feesMinor || 0)),
+    netMinor: Math.max(0, Number(e.netMinor || 0)),
+    tutorShareMinor: Math.max(0, Number(e.tutorShareMinor || 0)),
+    platformShareMinor: Math.max(0, Number(e.platformShareMinor || 0)),
+    status: e.status,
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreLiveClass(cls: LiveClass, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(cls.id),
+    courseId: clampId(cls.courseId),
+    tutorId: clampId(cls.tutorId),
+    title: clampStr(cls.title, 180, 'Live Class'),
+    description: clampStr(cls.description, 1000),
+    scheduledStart: clampStr(cls.scheduledStart, 64),
+    durationMinutes: Math.max(5, Math.min(480, Number(cls.durationMinutes || 60))),
+    status: cls.status,
+    roomName: clampStr(cls.roomName, 120, cls.id),
+    attendees: (cls.attendees || []).slice(0, 200),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreAssessment(asmt: Assessment, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(asmt.id),
+    courseId: clampId(asmt.courseId),
+    tutorId: clampId(asmt.tutorId),
+    title: clampStr(asmt.title, 180, 'Assessment'),
+    description: clampStr(asmt.description, 1000),
+    topic: clampStr(asmt.topic, 120),
+    kind: asmt.kind,
+    totalMarks: Math.max(1, Number(asmt.totalMarks || 10)),
+    passMark: Math.max(0, Number(asmt.passMark || 5)),
+    isPublished: Boolean(asmt.isPublished),
+    resultsPublished: Boolean(asmt.resultsPublished),
+    questionIds: clampStrList(asmt.questionIds, 100, 128),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreAssessmentAttempt(
+  att: AssessmentAttempt,
+  tutorId: string,
+  ts: FieldValue,
+  isCreate: boolean,
+) {
+  return {
+    id: clampId(att.id),
+    assessmentId: clampId(att.assessmentId),
+    tutorId: clampId(tutorId),
+    studentId: clampId(att.studentId),
+    attemptNumber: Math.max(1, Math.min(50, Number(att.attemptNumber || 1))),
+    status: att.status,
+    answers: (att.answers || []).slice(0, 100),
+    autoScore: Math.max(0, Number(att.autoScore || 0)),
+    tutorApproved: Boolean(att.tutorApproved),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreCertificate(cert: Certificate, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(cert.id),
+    studentId: clampId(cert.studentId),
+    studentName: clampStr(cert.studentName, 120),
+    courseId: clampId(cert.courseId),
+    courseTitle: clampStr(cert.courseTitle, 180),
+    tutorId: clampId(cert.tutorId),
+    tutorName: clampStr(cert.tutorName, 120),
+    certificateNumber: clampStr(cert.certificateNumber, 64),
+    verificationCode: clampStr(cert.verificationCode, 64),
+    kind: cert.kind,
+    isRevoked: Boolean(cert.isRevoked),
+    issuedAt: clampStr(cert.issuedAt, 64),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreConversation(conv: Conversation, creatorId: string, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(conv.id),
+    kind: conv.kind,
+    subject: clampStr(conv.subject, 200, 'Conversation'),
+    creatorId: clampId(creatorId),
+    participantIds: clampStrList(conv.participantIds, 10, 128).map((p) => clampId(p)),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreCourseQuestion(q: CourseQuestion, tutorId: string, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(q.id),
+    courseId: clampId(q.courseId),
+    tutorId: clampId(tutorId),
+    studentId: clampId(q.studentId),
+    studentName: clampStr(q.studentName, 120),
+    title: clampStr(q.title, 200, 'Question'),
+    body: clampStr(q.body, 3000, 'Question details'),
+    isResolved: Boolean(q.isResolved),
+    isSharedWithClass: Boolean(q.isSharedWithClass),
+    replies: (q.replies || []).slice(0, 50),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreTutorReview(rev: TutorReview, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(rev.id),
+    tutorId: clampId(rev.tutorId),
+    studentId: clampId(rev.studentId),
+    studentName: clampStr(rev.studentName, 120),
+    courseId: clampId(rev.courseId),
+    rating: Math.max(1, Math.min(5, Number(rev.rating || 5))),
+    comment: clampStr(rev.comment, 1500, 'Great tutor'),
+    ...(rev.tutorReply ? { tutorReply: clampStr(rev.tutorReply, 1500) } : {}),
+    isHidden: Boolean(rev.isHidden),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreComplaint(c: Complaint, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(c.id),
+    reporterId: clampId(c.reporterId),
+    reporterName: clampStr(c.reporterName, 120),
+    category: c.category,
+    subject: clampStr(c.subject, 180, 'Issue'),
+    description: clampStr(c.description, 3000, 'Details'),
+    status: c.status,
+    ...(c.resolutionNotes ? { resolutionNotes: clampStr(c.resolutionNotes, 2000) } : {}),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestorePlatformSettings(s: PlatformSettings, ts: FieldValue) {
+  return {
+    defaultPlatformCommissionPercent: Number(s.defaultPlatformCommissionPercent),
+    defaultTutorSharePercent: Number(s.defaultTutorSharePercent),
+    payoutSchedule: s.payoutSchedule,
+    minPayoutKes: Math.max(0, Number(s.minPayoutKes || 0)),
+    allowTutorSelfRegistration: Boolean(s.allowTutorSelfRegistration),
+    requireGuardianConsentForMinors: Boolean(s.requireGuardianConsentForMinors),
+    maintenanceMode: Boolean(s.maintenanceMode),
+    supportEmail: clampStr(s.supportEmail, 254, 'support@nexus-elearning.example'),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestoreAuditLog(log: AuditLogEntry, ts: FieldValue) {
+  return {
+    id: clampId(log.id),
+    actorId: clampId(log.actorId),
+    actorName: clampStr(log.actorName, 120),
+    action: clampStr(log.action, 100),
+    entityType: clampStr(log.entityType, 64),
+    ...(log.entityId ? { entityId: clampStr(log.entityId, 128) } : {}),
+    createdAt: ts,
+  }
+}

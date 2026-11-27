@@ -1,0 +1,262 @@
+'use client'
+
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth'
+import { auth, googleProvider, testConnection } from '@/lib/firebase/client'
+import {
+  ensureFirebaseUserDocs,
+  fetchPublicCatalogFromFirestore,
+  fetchUserScopedFromFirestore,
+  purgeLegacyDemoDocsFromFirestore,
+  syncExportedSnapshotToFirestore,
+  type SyncExportPayload,
+} from '@/lib/firebase/repository'
+import type { User } from '@/lib/types'
+
+interface FirebaseContextValue {
+  firebaseUser: FirebaseUser | null
+  authReady: boolean
+  signInWithGoogle: (intendedRole?: 'student' | 'tutor') => Promise<{ user: User; isAdminEmail: boolean }>
+  signOutFirebase: () => Promise<void>
+  syncNowToFirestore: () => Promise<void>
+}
+
+const FirebaseContext = createContext<FirebaseContextValue | null>(null)
+
+export class FirebaseErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      message: error.message || 'An unexpected error occurred.',
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background px-4 text-center">
+          <h2 className="text-xl font-bold">Something went wrong</h2>
+          <p className="max-w-md text-sm text-muted-foreground">
+            We encountered an unexpected data sync error. Please reload to continue.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, message: '' })
+              window.location.reload()
+            }}
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+          >
+            Reload page
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+export function FirebaseProvider({ children }: { children: React.ReactNode }) {
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
+  const [authReady, setAuthReady] = useState(false)
+  const syncedUidRef = useRef<string | null>(null)
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rawFetchRef = useRef<typeof window.fetch | null>(null)
+
+  const syncNowToFirestore = useCallback(async () => {
+    const fbUser = auth.currentUser
+    if (!fbUser || !fbUser.emailVerified) return
+    const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+    const exportRes = await nativeFetch('/api/sync/export', { method: 'GET', cache: 'no-store' })
+    if (!exportRes.ok) return
+    const snapshot = (await exportRes.json()) as SyncExportPayload
+    const isAdminUser =
+      fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com' ||
+      snapshot.currentUser.roles.includes('admin')
+    await syncExportedSnapshotToFirestore(snapshot, fbUser.uid, isAdminUser)
+  }, [])
+
+  const hydrateForUser = useCallback(async (fbUser: FirebaseUser, intendedRole?: 'student' | 'tutor') => {
+    const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+    const idToken = await fbUser.getIdToken()
+    const sessionRes = await nativeFetch('/api/auth/firebase-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(intendedRole ? { intendedRole } : {}),
+    })
+    if (!sessionRes.ok) {
+      const errData = (await sessionRes.json().catch(() => ({}))) as { error?: string }
+      throw new Error(errData.error || 'Unable to establish authenticated session.')
+    }
+    const sessionData = (await sessionRes.json()) as { user: User; isAdminEmail: boolean }
+
+    const exportRes = await nativeFetch('/api/sync/export', { method: 'GET', cache: 'no-store' })
+    const exportPayload = exportRes.ok ? ((await exportRes.json()) as SyncExportPayload) : null
+
+    await ensureFirebaseUserDocs({
+      uid: fbUser.uid,
+      user: sessionData.user,
+      studentProfile: exportPayload?.studentProfile,
+      isAdminEmail: sessionData.isAdminEmail,
+    })
+
+    const scoped = await fetchUserScopedFromFirestore(fbUser.uid, sessionData.isAdminEmail)
+    if (sessionData.isAdminEmail) {
+      const publicForCleanup = await fetchPublicCatalogFromFirestore(true)
+      await purgeLegacyDemoDocsFromFirestore({
+        ...scoped,
+        tutorReviews: publicForCleanup.tutorReviews,
+        certificates: publicForCleanup.certificates,
+      })
+    }
+
+    const hasScopedDocs =
+      (scoped.courses && scoped.courses.length > 0) ||
+      (scoped.tutorApplications && scoped.tutorApplications.length > 0) ||
+      (scoped.enrollments && scoped.enrollments.length > 0) ||
+      (scoped.payments && scoped.payments.length > 0) ||
+      (scoped.assessments && scoped.assessments.length > 0) ||
+      (scoped.conversations && scoped.conversations.length > 0)
+
+    if (hasScopedDocs) {
+      await nativeFetch('/api/sync/hydrate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(scoped),
+      })
+    } else if (exportPayload) {
+      // Persist initial settings/user docs when Firestore has no records yet
+      await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
+    }
+
+    return sessionData
+  }, [])
+
+  const signInWithGoogle = useCallback(
+    async (intendedRole?: 'student' | 'tutor') => {
+      const cred = await signInWithPopup(auth, googleProvider)
+      syncedUidRef.current = cred.user.uid
+      return await hydrateForUser(cred.user, intendedRole)
+    },
+    [hydrateForUser],
+  )
+
+  const signOutFirebase = useCallback(async () => {
+    syncedUidRef.current = null
+    await signOut(auth)
+  }, [])
+
+  useEffect(() => {
+    void testConnection()
+
+    // Hydrate public catalog on boot
+    void (async () => {
+      try {
+        const publicData = await fetchPublicCatalogFromFirestore()
+        if (
+          (publicData.courses && publicData.courses.length > 0) ||
+          (publicData.tutorProfiles && publicData.tutorProfiles.length > 0) ||
+          publicData.settings
+        ) {
+          const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+          await nativeFetch('/api/sync/hydrate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(publicData),
+          })
+        }
+      } catch {
+        // Non-fatal on initial boot before data is seeded
+      }
+    })()
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      setFirebaseUser(fbUser)
+      setAuthReady(true)
+      if (fbUser && fbUser.emailVerified && syncedUidRef.current !== fbUser.uid) {
+        syncedUidRef.current = fbUser.uid
+        try {
+          await hydrateForUser(fbUser)
+        } catch (err) {
+          console.error('Firebase session sync error:', err)
+        }
+      }
+    })
+
+    return () => unsubscribe()
+  }, [hydrateForUser])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    if (!rawFetchRef.current) {
+      rawFetchRef.current = window.fetch.bind(window)
+    }
+    const originalFetch = rawFetchRef.current
+
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await originalFetch(input, init)
+      try {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+        const method = (init?.method || 'GET').toUpperCase()
+        const isApiMutation =
+          urlStr.startsWith('/api/') &&
+          !urlStr.startsWith('/api/sync/') &&
+          urlStr !== '/api/auth/logout' &&
+          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
+
+        if (isApiMutation && response.ok && auth.currentUser?.emailVerified) {
+          if (syncTimerRef.current) clearTimeout(syncTimerRef.current)
+          syncTimerRef.current = setTimeout(() => {
+            void syncNowToFirestore().catch((err) => {
+              console.error('Firestore write-through sync failed:', err)
+            })
+          }, 250)
+        }
+      } catch {
+        // Ignore fetch hook inspection errors
+      }
+      return response
+    }
+
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current)
+      window.fetch = originalFetch
+    }
+  }, [syncNowToFirestore])
+
+  return (
+    <FirebaseContext.Provider
+      value={{
+        firebaseUser,
+        authReady,
+        signInWithGoogle,
+        signOutFirebase,
+        syncNowToFirestore,
+      }}
+    >
+      {children}
+    </FirebaseContext.Provider>
+  )
+}
+
+export function useFirebase(): FirebaseContextValue {
+  const ctx = useContext(FirebaseContext)
+  if (!ctx) {
+    throw new Error('useFirebase must be used inside FirebaseProvider.')
+  }
+  return ctx
+}

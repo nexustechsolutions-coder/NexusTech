@@ -1,0 +1,562 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted administrator role marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Non-PII user display record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roles": { "type": "array", "description": "Assigned role list (max 3)." },
+        "activeRole": { "type": "string", "enum": ["student", "tutor", "admin"] },
+        "isSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "roles", "activeRole", "isSuspended", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII record for user contact and guardian details.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "educationLevel": { "type": "string", "enum": ["Primary", "Junior School", "Senior School", "University", "Professional"] },
+        "isMinor": { "type": "boolean" },
+        "guardian": { "type": "object", "description": "Parent or legal guardian consent record." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "educationLevel", "isMinor", "createdAt", "updatedAt"]
+    },
+    "TutorProfile": {
+      "title": "TutorProfile",
+      "description": "Publicly discoverable educator profile without PII.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "verified": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "subjects": { "type": "array" },
+        "levels": { "type": "array" },
+        "bio": { "type": "string", "maxLength": 2000 },
+        "methodology": { "type": "string", "maxLength": 2000 },
+        "qualifications": { "type": "array" },
+        "experienceYears": { "type": "number" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "availability": { "type": "string", "enum": ["Weekdays", "Weekends", "Evenings", "Flexible"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "slug", "name", "title", "verified", "suspended", "subjects", "levels", "bio", "methodology", "qualifications", "experienceYears", "rating", "reviewCount", "availability", "createdAt", "updatedAt"]
+    },
+    "TutorApplication": {
+      "title": "TutorApplication",
+      "description": "Confidential tutor onboarding and credential verification submission.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullLegalName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "residentialAddress": { "type": "string", "maxLength": 300 },
+        "idNumber": { "type": "string", "maxLength": 64 },
+        "teachingType": { "type": "string", "enum": ["Academic School", "University / Tertiary", "Coding / Skills", "Languages"] },
+        "teachesMinors": { "type": "boolean" },
+        "tscNumber": { "type": "string", "maxLength": 64 },
+        "experienceYears": { "type": "number" },
+        "qualificationsSummary": { "type": "string", "maxLength": 2000 },
+        "referencesSummary": { "type": "string", "maxLength": 1000 },
+        "subjects": { "type": "array" },
+        "levels": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "under_review", "info_required", "approved", "rejected"] },
+        "reviewerNotes": { "type": "string", "maxLength": 1000 },
+        "identityVerified": { "type": "boolean" },
+        "qualificationsVerified": { "type": "boolean" },
+        "safeguardingVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "fullLegalName", "email", "phone", "teachingType", "teachesMinors", "experienceYears", "subjects", "levels", "status", "identityVerified", "qualificationsVerified", "safeguardingVerified", "createdAt", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Marketplace course created by a verified tutor and approved by admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "level": { "type": "string", "enum": ["Primary", "Junior School", "Senior School", "University", "Professional"] },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "methodology": { "type": "string", "maxLength": 2000 },
+        "objectives": { "type": "array" },
+        "modules": { "type": "array" },
+        "assessmentApproach": { "type": "string", "maxLength": 1000 },
+        "plans": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "published", "suspended", "archived"] },
+        "enrolledCount": { "type": "number" },
+        "liveClassesPerWeek": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tutorId", "title", "subject", "level", "summary", "methodology", "objectives", "modules", "assessmentApproach", "plans", "status", "enrolledCount", "liveClassesPerWeek", "createdAt", "updatedAt"]
+    },
+    "CourseResource": {
+      "title": "CourseResource",
+      "description": "Protected study material or recorded video belonging to a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "kind": { "type": "string", "enum": ["pdf", "document", "presentation", "image", "worksheet", "revision", "video"] },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "sizeBytes": { "type": "number" },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "position": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "isPreview": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "tutorId", "title", "description", "kind", "fileName", "mimeType", "sizeBytes", "storagePath", "position", "isPublished", "isPreview", "createdAt", "updatedAt"]
+    },
+    "CommissionAgreement": {
+      "title": "CommissionAgreement",
+      "description": "Versioned platform-tutor revenue sharing agreement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorName": { "type": "string", "maxLength": 120 },
+        "version": { "type": "number" },
+        "platformPercent": { "type": "number" },
+        "tutorPercent": { "type": "number" },
+        "applicableServices": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["draft", "pending_acceptance", "active", "superseded", "terminated"] },
+        "effectiveFrom": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tutorId", "tutorName", "version", "platformPercent", "tutorPercent", "applicableServices", "status", "effectiveFrom", "createdAt", "updatedAt"]
+    },
+    "PaymentTransaction": {
+      "title": "PaymentTransaction",
+      "description": "Idempotent M-Pesa/card payment record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coursePlanId": { "type": "string", "maxLength": 128 },
+        "planLabel": { "type": "string", "maxLength": 120 },
+        "provider": { "type": "string", "enum": ["intasend", "paystack", "dev_sandbox"] },
+        "providerReference": { "type": "string", "maxLength": 160 },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "amountMinor": { "type": "number" },
+        "feesMinor": { "type": "number" },
+        "currency": { "type": "string", "enum": ["KES"] },
+        "status": { "type": "string", "enum": ["initiated", "pending", "succeeded", "failed", "refunded"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "courseId", "coursePlanId", "planLabel", "provider", "providerReference", "idempotencyKey", "amountMinor", "feesMinor", "currency", "status", "createdAt", "updatedAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student subscription to a course with active expiry tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "maxLength": 128 },
+        "planLabel": { "type": "string", "maxLength": 120 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "active", "expired", "cancelled", "suspended", "refunded"] },
+        "startsAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "completedLessonIds": { "type": "array" },
+        "expiryNotified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "tutorId", "courseId", "planId", "planLabel", "paymentId", "status", "startsAt", "expiresAt", "completedLessonIds", "expiryNotified", "createdAt", "updatedAt"]
+    },
+    "TutorEarning": {
+      "title": "TutorEarning",
+      "description": "Commission split snapshot tied to a verified payment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "tutorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agreementId": { "type": "string", "maxLength": 128 },
+        "agreementVersion": { "type": "number" },
+        "platformPercent": { "type": "number" },
+        "tutorPercent": { "type": "number" },
+        "grossMinor": { "type": "number" },
+        "feesMinor": { "type": "number" },
+        "netMinor": { "type": "number" },
+        "tutorShareMinor": { "type": "number" },
+        "platformShareMinor": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "available", "paid", "reversed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "paymentId", "courseId", "tutorId", "agreementId", "agreementVersion", "platformPercent", "tutorPercent", "grossMinor", "feesMinor", "netMinor", "tutorShareMinor", "platformShareMinor", "status", "createdAt", "updatedAt"]
+    },
+    "LiveClass": {
+      "title": "LiveClass",
+      "description": "Scheduled live classroom session and attendance list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "scheduledStart": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "number" },
+        "status": { "type": "string", "enum": ["scheduled", "live", "completed", "postponed", "cancelled"] },
+        "roomName": { "type": "string", "maxLength": 120 },
+        "attendees": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "tutorId", "title", "description", "scheduledStart", "durationMinutes", "status", "roomName", "attendees", "createdAt", "updatedAt"]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Course quiz, exam, or assignment definition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["mcq", "true_false", "short_answer", "essay", "mixed", "assignment", "file_submission"] },
+        "totalMarks": { "type": "number" },
+        "passMark": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "resultsPublished": { "type": "boolean" },
+        "questionIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "tutorId", "title", "description", "topic", "kind", "totalMarks", "passMark", "isPublished", "resultsPublished", "questionIds", "createdAt", "updatedAt"]
+    },
+    "AssessmentAttempt": {
+      "title": "AssessmentAttempt",
+      "description": "Student submission and human-supervised marking record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attemptNumber": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "marked", "published"] },
+        "answers": { "type": "array" },
+        "autoScore": { "type": "number" },
+        "tutorApproved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assessmentId", "tutorId", "studentId", "attemptNumber", "status", "answers", "autoScore", "tutorApproved", "createdAt", "updatedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Verifiable academic certificate without contact PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorName": { "type": "string", "maxLength": 120 },
+        "certificateNumber": { "type": "string", "maxLength": 64 },
+        "verificationCode": { "type": "string", "maxLength": 64 },
+        "kind": { "type": "string", "enum": ["course_completion", "assessment_pass", "achievement", "milestone"] },
+        "isRevoked": { "type": "boolean" },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "courseId", "courseTitle", "tutorId", "tutorName", "certificateNumber", "verificationCode", "kind", "isRevoked", "issuedAt", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct or support thread with bounded participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["tutor_admin", "student_tutor", "support"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "subject", "creatorId", "participantIds", "createdAt", "updatedAt"]
+    },
+    "ConversationMember": {
+      "title": "ConversationMember",
+      "description": "Participant membership marker inside a conversation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["student", "tutor", "admin"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "joinedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Individual message inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "tutor", "admin"] },
+        "participantIds": { "type": "array" },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "senderName", "senderRole", "participantIds", "body", "createdAt"]
+    },
+    "CourseQuestion": {
+      "title": "CourseQuestion",
+      "description": "Lesson or course Q&A thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "isResolved": { "type": "boolean" },
+        "isSharedWithClass": { "type": "boolean" },
+        "replies": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "tutorId", "studentId", "studentName", "title", "body", "isResolved", "isSharedWithClass", "replies", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Per-user in-app notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 180 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "readAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "category", "title", "body", "createdAt", "updatedAt"]
+    },
+    "TutorReview": {
+      "title": "TutorReview",
+      "description": "Verified student rating and review for a tutor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 1500 },
+        "tutorReply": { "type": "string", "maxLength": 1500 },
+        "isHidden": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tutorId", "studentId", "studentName", "courseId", "rating", "comment", "isHidden", "createdAt", "updatedAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Student or tutor dispute/safeguarding ticket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Payment & Billing", "Tutor Conduct", "Academic Marking", "Safeguarding", "Technical"] },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "dismissed"] },
+        "resolutionNotes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterId", "reporterName", "category", "subject", "description", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration managed by admins.",
+      "type": "object",
+      "properties": {
+        "defaultPlatformCommissionPercent": { "type": "number" },
+        "defaultTutorSharePercent": { "type": "number" },
+        "payoutSchedule": { "type": "string", "enum": ["weekly", "biweekly"] },
+        "minPayoutKes": { "type": "number" },
+        "allowTutorSelfRegistration": { "type": "boolean" },
+        "requireGuardianConsentForMinors": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "supportEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultPlatformCommissionPercent", "defaultTutorSharePercent", "payoutSchedule", "minPayoutKes", "allowTutorSelfRegistration", "requireGuardianConsentForMinors", "maintenanceMode", "supportEmail", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable administrative and academic audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 100 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorName", "action", "entityType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Verified platform administrator markers."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Non-PII user identity and role metadata."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated user PII and guardian consent details."
+    },
+    "/tutorProfiles/{tutorId}": {
+      "schema": { "$ref": "#/entities/TutorProfile" },
+      "description": "Public tutor profiles without PII."
+    },
+    "/tutorApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/TutorApplication" },
+      "description": "Confidential tutor verification applications."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Marketplace courses."
+    },
+    "/courses/{courseId}/resources/{resourceId}": {
+      "schema": { "$ref": "#/entities/CourseResource" },
+      "description": "Course resources protected by parent course ownership or enrollment."
+    },
+    "/commissionAgreements/{agreementId}": {
+      "schema": { "$ref": "#/entities/CommissionAgreement" },
+      "description": "Platform-tutor revenue sharing agreements."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentTransaction" },
+      "description": "Student checkout and verification records."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Active and historical student course subscriptions."
+    },
+    "/tutorEarnings/{earningId}": {
+      "schema": { "$ref": "#/entities/TutorEarning" },
+      "description": "Immutable revenue-share ledger per verified payment."
+    },
+    "/liveClasses/{classId}": {
+      "schema": { "$ref": "#/entities/LiveClass" },
+      "description": "Live classroom schedules and attendance records."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Published and draft assessments."
+    },
+    "/assessmentAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/AssessmentAttempt" },
+      "description": "Student assessment attempts and marking records."
+    },
+    "/certificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/Certificate" },
+      "description": "Verifiable completion and achievement certificates."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Messaging threads between students, tutors, and admins."
+    },
+    "/conversations/{conversationId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/ConversationMember" },
+      "description": "Participant membership markers for Master Gate access."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Messages inside a conversation."
+    },
+    "/courseQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/CourseQuestion" },
+      "description": "Course Q&A threads."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Per-user notifications."
+    },
+    "/tutorReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/TutorReview" },
+      "description": "Student reviews on tutors."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Moderation and safeguarding complaints."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Platform-wide configuration settings."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable audit trail entries."
+    }
+  }
+}

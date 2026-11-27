@@ -1,0 +1,132 @@
+import crypto from 'node:crypto'
+import { cookies } from 'next/headers'
+import type { NextRequest } from 'next/server'
+import type { AppRole, User } from '@/lib/types'
+
+const SESSION_COOKIE = 'nexus_session'
+
+declare global {
+  var __nexusSessionSecret: string | undefined
+  var __nexusRateLimits: Map<string, { count: number; resetAt: number }> | undefined
+}
+
+function getSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim()
+  if (envSecret && envSecret.length >= 16) return envSecret
+  if (!globalThis.__nexusSessionSecret) {
+    globalThis.__nexusSessionSecret = crypto.randomBytes(32).toString('hex')
+  }
+  return globalThis.__nexusSessionSecret
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex')
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex')
+  return `${salt}:${derived}`
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const [salt, key] = storedHash.split(':')
+  if (!salt || !key) return false
+  const derived = crypto.scryptSync(password, salt, 64)
+  const expected = Buffer.from(key, 'hex')
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected)
+}
+
+export type SessionPayload = {
+  userId: string
+  activeRole: AppRole
+  exp: number
+}
+
+export function signSessionToken(userId: string, activeRole: AppRole, ttlSeconds = 60 * 60 * 24 * 7): string {
+  const payload: SessionPayload = {
+    userId,
+    activeRole,
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  }
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url')
+  return `${encoded}.${sig}`
+}
+
+export function verifySessionToken(token: string): SessionPayload | null {
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [encoded, sig] = parts
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url')
+  const a = Buffer.from(sig)
+  const b = Buffer.from(expectedSig)
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload
+    if (!payload.userId || !payload.activeRole || payload.exp < Math.floor(Date.now() / 1000)) {
+      return null
+    }
+    return payload
+  } catch {
+    return null
+  }
+}
+
+export function buildSessionCookieHeader(token: string, req?: NextRequest, clear = false): string {
+  const isHttps =
+    req?.headers.get('x-forwarded-proto') === 'https' ||
+    req?.url?.startsWith('https://') ||
+    process.env.NODE_ENV === 'production'
+  const maxAge = clear ? 0 : 60 * 60 * 24 * 7
+  const parts = [
+    `${SESSION_COOKIE}=${clear ? '' : token}`,
+    'Path=/',
+    `Max-Age=${maxAge}`,
+    'HttpOnly',
+  ]
+  if (isHttps) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned')
+  } else {
+    parts.push('SameSite=Lax')
+  }
+  return parts.join('; ')
+}
+
+export async function getRawSessionToken(req?: NextRequest): Promise<string | null> {
+  if (req) {
+    const authHeader = req.headers.get('authorization')
+    if (authHeader?.startsWith('Bearer ')) {
+      return authHeader.slice(7).trim()
+    }
+    const cookieVal = req.cookies.get(SESSION_COOKIE)?.value
+    if (cookieVal) return cookieVal
+  }
+  try {
+    const cookieStore = await cookies()
+    return cookieStore.get(SESSION_COOKIE)?.value ?? null
+  } catch {
+    return null
+  }
+}
+
+export function checkRateLimit(key: string, maxRequests = 20, windowMs = 60_000): boolean {
+  if (!globalThis.__nexusRateLimits) {
+    globalThis.__nexusRateLimits = new Map()
+  }
+  const now = Date.now()
+  const existing = globalThis.__nexusRateLimits.get(key)
+  if (!existing || existing.resetAt < now) {
+    globalThis.__nexusRateLimits.set(key, { count: 1, resetAt: now + windowMs })
+    return true
+  }
+  if (existing.count >= maxRequests) return false
+  existing.count += 1
+  return true
+}
+
+export function sanitizeUser(user: User): Omit<User, 'passwordHash'> {
+  const { passwordHash: _removed, ...safe } = user
+  return safe
+}
+
+export function hasAnyRole(user: User | null, roles: AppRole[]): boolean {
+  if (!user || user.isSuspended) return false
+  return roles.some((r) => user.roles.includes(r))
+}

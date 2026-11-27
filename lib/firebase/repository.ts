@@ -1,0 +1,740 @@
+'use client'
+
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  where,
+  type QueryConstraint,
+} from 'firebase/firestore'
+import { LEGACY_DEMO_ID_SET } from '@/lib/legacy-demo-ids'
+import type {
+  Assessment,
+  AssessmentAttempt,
+  AuditLogEntry,
+  Certificate,
+  CommissionAgreement,
+  Complaint,
+  Conversation,
+  Course,
+  CourseQuestion,
+  CourseResource,
+  Enrollment,
+  LiveClass,
+  NotificationItem,
+  PaymentTransaction,
+  PlatformSettings,
+  StudentProfile,
+  TutorApplication,
+  TutorEarning,
+  TutorProfile,
+  TutorReview,
+  User,
+} from '@/lib/types'
+import { OperationType, db, handleFirestoreError } from './client'
+import {
+  clampId,
+  clampStr,
+  clampStrList,
+  toFirestoreAssessment,
+  toFirestoreAssessmentAttempt,
+  toFirestoreAuditLog,
+  toFirestoreCertificate,
+  toFirestoreCommissionAgreement,
+  toFirestoreComplaint,
+  toFirestoreConversation,
+  toFirestoreCourse,
+  toFirestoreCourseQuestion,
+  toFirestoreCourseResource,
+  toFirestoreEnrollment,
+  toFirestoreLiveClass,
+  toFirestorePayment,
+  toFirestorePlatformSettings,
+  toFirestoreTutorApplication,
+  toFirestoreTutorEarning,
+  toFirestoreTutorProfile,
+  toFirestoreTutorReview,
+  toFirestoreUserPrivate,
+  toFirestoreUserPublic,
+} from './mappers'
+
+export interface SyncExportPayload {
+  currentUser: User
+  studentProfile?: StudentProfile
+  tutorProfiles: TutorProfile[]
+  tutorApplications: TutorApplication[]
+  courses: Course[]
+  courseResources: CourseResource[]
+  commissionAgreements: CommissionAgreement[]
+  payments: PaymentTransaction[]
+  enrollments: Enrollment[]
+  tutorEarnings: TutorEarning[]
+  liveClasses: LiveClass[]
+  assessments: Assessment[]
+  assessmentAttempts: AssessmentAttempt[]
+  certificates: Certificate[]
+  conversations: Conversation[]
+  courseQuestions: CourseQuestion[]
+  notifications: NotificationItem[]
+  tutorReviews: TutorReview[]
+  complaints: Complaint[]
+  settings: PlatformSettings
+  auditLogs: AuditLogEntry[]
+}
+
+export interface HydrateStorePayload {
+  courses?: Partial<Course>[]
+  tutorProfiles?: Partial<TutorProfile>[]
+  tutorReviews?: Partial<TutorReview>[]
+  certificates?: Partial<Certificate>[]
+  settings?: Partial<PlatformSettings>
+  tutorApplications?: Partial<TutorApplication>[]
+  enrollments?: Partial<Enrollment>[]
+  payments?: Partial<PaymentTransaction>[]
+  commissionAgreements?: Partial<CommissionAgreement>[]
+  tutorEarnings?: Partial<TutorEarning>[]
+  liveClasses?: Partial<LiveClass>[]
+  assessments?: Partial<Assessment>[]
+  assessmentAttempts?: Partial<AssessmentAttempt>[]
+  courseQuestions?: Partial<CourseQuestion>[]
+  conversations?: Partial<Conversation>[]
+  notifications?: Partial<NotificationItem>[]
+  complaints?: Partial<Complaint>[]
+  userPrivate?: Partial<StudentProfile> & { phone?: string }
+}
+
+function normalizeDocData(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (v instanceof Timestamp) {
+      out[k] = v.toDate().toISOString()
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+async function safeGetDoc(pathSegments: [string, string, ...string[]]) {
+  const fullPath = pathSegments.join('/')
+  try {
+    const ref = doc(db, ...pathSegments)
+    return await getDoc(ref)
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, fullPath)
+  }
+}
+
+async function safeListQuery(collectionPath: string, ...constraints: QueryConstraint[]) {
+  try {
+    const q = constraints.length
+      ? query(collection(db, collectionPath), ...constraints)
+      : collection(db, collectionPath)
+    const snap = await getDocs(q)
+    return snap.docs.map((d) => normalizeDocData(d.data()))
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, collectionPath)
+  }
+}
+
+async function safeUpsertDoc(
+  pathSegments: [string, string, ...string[]],
+  buildPayload: (createdAtValue: unknown, isCreate: boolean) => Record<string, unknown>,
+) {
+  const fullPath = pathSegments.join('/')
+  try {
+    const ref = doc(db, ...pathSegments)
+    const existingSnap = await getDoc(ref)
+    const isCreate = !existingSnap.exists()
+    const existingData = existingSnap.data()
+    const createdAtValue = isCreate ? serverTimestamp() : existingData?.createdAt ?? serverTimestamp()
+    const payload = buildPayload(createdAtValue, isCreate)
+    await setDoc(ref, payload)
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, fullPath)
+  }
+}
+
+export async function ensureFirebaseUserDocs(params: {
+  uid: string
+  user: User
+  studentProfile?: StudentProfile
+  isAdminEmail: boolean
+}) {
+  const uid = clampId(params.uid)
+  if (params.isAdminEmail) {
+    const adminSnap = await safeGetDoc(['admins', uid])
+    if (!adminSnap.exists()) {
+      try {
+        await setDoc(doc(db, 'admins', uid), {
+          uid,
+          email: clampStr(params.user.email, 254),
+          createdAt: serverTimestamp(),
+        })
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `admins/${uid}`)
+      }
+    }
+  }
+
+  await safeUpsertDoc(['users', uid], (createdAtVal, isCreate) => {
+    const base = toFirestoreUserPublic({ ...params.user, id: uid }, serverTimestamp(), isCreate)
+    return isCreate ? base : { ...base, createdAt: createdAtVal }
+  })
+
+  await safeUpsertDoc(['users', uid, 'private', 'info'], (createdAtVal, isCreate) => {
+    const base = toFirestoreUserPrivate(
+      { ...params.user, id: uid },
+      params.studentProfile,
+      serverTimestamp(),
+      isCreate,
+    )
+    return isCreate ? base : { ...base, createdAt: createdAtVal }
+  })
+}
+
+function excludeDemoRecords<T extends { id?: string; userId?: string }>(items: T[]): T[] {
+  return items.filter((item) => {
+    const key = item.id || item.userId
+    return typeof key === 'string' && !LEGACY_DEMO_ID_SET.has(key)
+  })
+}
+
+async function safeDeleteDoc(pathSegments: [string, string, ...string[]]) {
+  const fullPath = pathSegments.join('/')
+  try {
+    await deleteDoc(doc(db, ...pathSegments))
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, fullPath)
+  }
+}
+
+export async function purgeLegacyDemoDocsFromFirestore(payload: HydrateStorePayload): Promise<void> {
+  const deletes: Array<[string, string, ...string[]]> = []
+
+  const addMatches = (col: string, items?: Array<{ id?: string; userId?: string }>, idField: 'id' | 'userId' = 'id') => {
+    for (const item of items || []) {
+      const id = item[idField]
+      if (id && LEGACY_DEMO_ID_SET.has(id)) {
+        deletes.push([col, clampId(id)])
+      }
+    }
+  }
+
+  for (const c of payload.courses || []) {
+    if (c.id && LEGACY_DEMO_ID_SET.has(c.id)) {
+      const cid = clampId(c.id)
+      const resDocs = await safeListQuery(`courses/${cid}/resources`)
+      for (const r of resDocs) {
+        if (typeof r.id === 'string') {
+          deletes.push(['courses', cid, 'resources', clampId(r.id)])
+        }
+      }
+      deletes.push(['courses', cid])
+    }
+  }
+
+  addMatches('tutorProfiles', payload.tutorProfiles, 'userId')
+  addMatches('tutorReviews', payload.tutorReviews)
+  addMatches('certificates', payload.certificates)
+  addMatches('tutorApplications', payload.tutorApplications)
+  addMatches('enrollments', payload.enrollments)
+  addMatches('payments', payload.payments)
+  addMatches('commissionAgreements', payload.commissionAgreements)
+  addMatches('tutorEarnings', payload.tutorEarnings)
+  addMatches('liveClasses', payload.liveClasses)
+  addMatches('assessments', payload.assessments)
+  addMatches('assessmentAttempts', payload.assessmentAttempts)
+  addMatches('courseQuestions', payload.courseQuestions)
+  addMatches('notifications', payload.notifications)
+  addMatches('complaints', payload.complaints)
+
+  for (const conv of payload.conversations || []) {
+    if (conv.id && LEGACY_DEMO_ID_SET.has(conv.id)) {
+      const convId = clampId(conv.id)
+      const [msgs, members] = await Promise.all([
+        safeListQuery(`conversations/${convId}/messages`),
+        safeListQuery(`conversations/${convId}/members`),
+      ])
+      for (const m of msgs) {
+        if (typeof m.id === 'string') deletes.push(['conversations', convId, 'messages', clampId(m.id)])
+      }
+      for (const mem of members) {
+        if (typeof mem.uid === 'string') deletes.push(['conversations', convId, 'members', clampId(mem.uid)])
+      }
+      deletes.push(['conversations', convId])
+    }
+  }
+
+  for (const pathSegments of deletes) {
+    await safeDeleteDoc(pathSegments)
+  }
+}
+
+export async function fetchPublicCatalogFromFirestore(includeRawDemoForAdminCleanup = false): Promise<HydrateStorePayload> {
+  const [courses, tutorProfiles, tutorReviews, certificates, settingsSnap] = await Promise.all([
+    safeListQuery('courses', where('status', '==', 'published')),
+    safeListQuery('tutorProfiles', where('verified', '==', true), where('suspended', '==', false)),
+    safeListQuery('tutorReviews', where('isHidden', '==', false)),
+    safeListQuery('certificates', where('isRevoked', '==', false)),
+    safeGetDoc(['settings', 'platform']),
+  ])
+
+  const filterIfNeeded = <T extends { id?: string; userId?: string }>(items: T[]) =>
+    includeRawDemoForAdminCleanup ? items : excludeDemoRecords(items)
+
+  return {
+    courses: filterIfNeeded(courses as Partial<Course>[]),
+    tutorProfiles: filterIfNeeded(tutorProfiles as Partial<TutorProfile>[]),
+    tutorReviews: filterIfNeeded(tutorReviews as Partial<TutorReview>[]),
+    certificates: filterIfNeeded(certificates as Partial<Certificate>[]),
+    settings: settingsSnap.exists()
+      ? (normalizeDocData(settingsSnap.data()) as Partial<PlatformSettings>)
+      : undefined,
+  }
+}
+
+export async function fetchUserScopedFromFirestore(
+  uid: string,
+  isAdminUser: boolean,
+): Promise<HydrateStorePayload> {
+  const cleanUid = clampId(uid)
+
+  const [
+    courses,
+    tutorProfiles,
+    tutorApplications,
+    enrollments,
+    payments,
+    commissionAgreements,
+    tutorEarnings,
+    liveClasses,
+    assessments,
+    assessmentAttempts,
+    courseQuestions,
+    notifications,
+    complaints,
+    conversationsRaw,
+    privateSnap,
+  ] = await Promise.all([
+    isAdminUser
+      ? safeListQuery('courses')
+      : safeListQuery('courses', where('tutorId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('tutorProfiles')
+      : safeListQuery('tutorProfiles', where('userId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('tutorApplications')
+      : safeListQuery('tutorApplications', where('userId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('enrollments')
+      : safeListQuery('enrollments', where('studentId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('payments')
+      : safeListQuery('payments', where('studentId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('commissionAgreements')
+      : safeListQuery('commissionAgreements', where('tutorId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('tutorEarnings')
+      : safeListQuery('tutorEarnings', where('tutorId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('liveClasses')
+      : safeListQuery('liveClasses', where('status', 'in', ['scheduled', 'live', 'completed'])),
+    isAdminUser
+      ? safeListQuery('assessments')
+      : safeListQuery('assessments', where('isPublished', '==', true)),
+    isAdminUser
+      ? safeListQuery('assessmentAttempts')
+      : safeListQuery('assessmentAttempts', where('studentId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('courseQuestions')
+      : safeListQuery('courseQuestions', where('isSharedWithClass', '==', true)),
+    isAdminUser
+      ? safeListQuery('notifications')
+      : safeListQuery('notifications', where('userId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('complaints')
+      : safeListQuery('complaints', where('reporterId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('conversations')
+      : safeListQuery('conversations', where('participantIds', 'array-contains', cleanUid)),
+    safeGetDoc(['users', cleanUid, 'private', 'info']),
+  ])
+
+  const conversations: Partial<Conversation>[] = await Promise.all(
+    conversationsRaw.map(async (conv) => {
+      const convId = clampId(conv.id)
+      const msgs = isAdminUser
+        ? await safeListQuery(`conversations/${convId}/messages`)
+        : await safeListQuery(
+            `conversations/${convId}/messages`,
+            where('participantIds', 'array-contains', cleanUid),
+          )
+      return {
+        ...(conv as Partial<Conversation>),
+        messages: msgs as Conversation['messages'],
+      }
+    }),
+  )
+
+  const filterOutDemo = <T extends { id?: string; userId?: string }>(items: T[]) =>
+    isAdminUser ? items : excludeDemoRecords(items)
+
+  return {
+    courses: filterOutDemo(courses as Partial<Course>[]),
+    tutorProfiles: filterOutDemo(tutorProfiles as Partial<TutorProfile>[]),
+    tutorApplications: filterOutDemo(tutorApplications as Partial<TutorApplication>[]),
+    enrollments: filterOutDemo(enrollments as Partial<Enrollment>[]),
+    payments: filterOutDemo(payments as Partial<PaymentTransaction>[]),
+    commissionAgreements: filterOutDemo(commissionAgreements as Partial<CommissionAgreement>[]),
+    tutorEarnings: filterOutDemo(tutorEarnings as Partial<TutorEarning>[]),
+    liveClasses: filterOutDemo(liveClasses as Partial<LiveClass>[]),
+    assessments: filterOutDemo(assessments as Partial<Assessment>[]),
+    assessmentAttempts: filterOutDemo(assessmentAttempts as Partial<AssessmentAttempt>[]),
+    courseQuestions: filterOutDemo(courseQuestions as Partial<CourseQuestion>[]),
+    notifications: filterOutDemo(notifications as Partial<NotificationItem>[]),
+    complaints: filterOutDemo(complaints as Partial<Complaint>[]),
+    conversations: filterOutDemo(conversations),
+    userPrivate: privateSnap.exists()
+      ? (normalizeDocData(privateSnap.data()) as Partial<StudentProfile> & { phone?: string })
+      : undefined,
+  }
+}
+
+export async function syncExportedSnapshotToFirestore(
+  payload: SyncExportPayload,
+  firebaseUid: string,
+  isAdminUser: boolean,
+): Promise<void> {
+  const uid = clampId(firebaseUid)
+
+  if (isAdminUser) {
+    try {
+      await setDoc(doc(db, 'settings', 'platform'), toFirestorePlatformSettings(payload.settings, serverTimestamp()))
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'settings/platform')
+    }
+
+    for (const tp of payload.tutorProfiles) {
+      const id = clampId(tp.userId)
+      await safeUpsertDoc(['tutorProfiles', id], (createdAtVal, isCreate) => {
+        const base = toFirestoreTutorProfile(tp, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+
+    for (const ag of payload.commissionAgreements) {
+      const id = clampId(ag.id)
+      await safeUpsertDoc(['commissionAgreements', id], (createdAtVal, isCreate) => {
+        const base = toFirestoreCommissionAgreement(ag, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+
+    for (const cert of payload.certificates) {
+      const id = clampId(cert.id)
+      await safeUpsertDoc(['certificates', id], (createdAtVal, isCreate) => {
+        const base = toFirestoreCertificate(cert, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+
+    for (const earning of payload.tutorEarnings) {
+      const id = clampId(earning.id)
+      await safeUpsertDoc(['tutorEarnings', id], (createdAtVal, isCreate) => {
+        const base = toFirestoreTutorEarning(earning, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+
+    for (const log of payload.auditLogs.slice(0, 15)) {
+      const id = clampId(log.id)
+      const snap = await safeGetDoc(['auditLogs', id])
+      if (!snap.exists()) {
+        try {
+          await setDoc(doc(db, 'auditLogs', id), toFirestoreAuditLog(log, serverTimestamp()))
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `auditLogs/${id}`)
+        }
+      }
+    }
+  } else {
+    // Non-admin tutor can update their own profile fields if it already exists
+    for (const tp of payload.tutorProfiles.filter((t) => clampId(t.userId) === uid)) {
+      const snap = await safeGetDoc(['tutorProfiles', uid])
+      if (snap.exists()) {
+        const existingData = snap.data()
+        const base = toFirestoreTutorProfile(tp, serverTimestamp(), false)
+        try {
+          await setDoc(doc(db, 'tutorProfiles', uid), {
+            ...base,
+            verified: existingData.verified,
+            suspended: existingData.suspended,
+            rating: existingData.rating,
+            reviewCount: existingData.reviewCount,
+            createdAt: existingData.createdAt,
+          })
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `tutorProfiles/${uid}`)
+        }
+      }
+    }
+
+    // Tutor accepting a pending commission agreement
+    for (const ag of payload.commissionAgreements.filter((a) => clampId(a.tutorId) === uid && a.status === 'active')) {
+      const id = clampId(ag.id)
+      const snap = await safeGetDoc(['commissionAgreements', id])
+      if (snap.exists() && snap.data().status === 'pending_acceptance') {
+        const existingData = snap.data()
+        try {
+          await setDoc(doc(db, 'commissionAgreements', id), {
+            ...existingData,
+            status: 'active',
+            updatedAt: serverTimestamp(),
+          })
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `commissionAgreements/${id}`)
+        }
+      }
+    }
+  }
+
+  // Courses & Resources (admin or owning tutor)
+  const writableCourses = isAdminUser
+    ? payload.courses
+    : payload.courses.filter((c) => clampId(c.tutorId) === uid)
+
+  for (const course of writableCourses) {
+    const cid = clampId(course.id)
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['courses', cid])
+      if (snap.exists() && !['draft', 'pending_review'].includes(String(snap.data().status))) {
+        continue
+      }
+      if (!['draft', 'pending_review'].includes(course.status)) continue
+    }
+    await safeUpsertDoc(['courses', cid], (createdAtVal, isCreate) => {
+      const base = toFirestoreCourse(course, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+
+    const resources = payload.courseResources.filter((r) => clampId(r.courseId) === cid)
+    for (const res of resources) {
+      const rid = clampId(res.id)
+      await safeUpsertDoc(['courses', cid, 'resources', rid], (createdAtVal, isCreate) => {
+        const base = toFirestoreCourseResource(res, course.tutorId, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+  }
+
+  // Tutor Applications (admin or applicant)
+  const writableApps = isAdminUser
+    ? payload.tutorApplications
+    : payload.tutorApplications.filter((a) => clampId(a.userId) === uid)
+  for (const app of writableApps) {
+    const aid = clampId(app.id)
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['tutorApplications', aid])
+      if (snap.exists() && !['draft', 'info_required'].includes(String(snap.data().status))) {
+        continue
+      }
+      if (!['draft', 'submitted'].includes(app.status)) continue
+    }
+    await safeUpsertDoc(['tutorApplications', aid], (createdAtVal, isCreate) => {
+      const base = toFirestoreTutorApplication(app, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Payments (admin or student initiated/pending)
+  const writablePayments = isAdminUser
+    ? payload.payments
+    : payload.payments.filter((p) => clampId(p.studentId) === uid && ['initiated', 'pending'].includes(p.status))
+  for (const p of writablePayments) {
+    const pid = clampId(p.id)
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['payments', pid])
+      if (snap.exists()) continue
+    }
+    await safeUpsertDoc(['payments', pid], (createdAtVal, isCreate) => {
+      const base = toFirestorePayment(p, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Enrollments (admin creates/updates; student updates completedLessonIds)
+  const courseById = new Map(payload.courses.map((c) => [c.id, c]))
+  const writableEnrollments = isAdminUser
+    ? payload.enrollments
+    : payload.enrollments.filter((e) => clampId(e.studentId) === uid)
+  for (const enr of writableEnrollments) {
+    const eid = clampId(enr.id)
+    const tutorId = courseById.get(enr.courseId)?.tutorId || uid
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['enrollments', eid])
+      if (!snap.exists() || snap.data().status !== 'active') continue
+    }
+    await safeUpsertDoc(['enrollments', eid], (createdAtVal, isCreate) => {
+      const base = toFirestoreEnrollment(enr, tutorId, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Live Classes
+  const writableClasses = isAdminUser
+    ? payload.liveClasses
+    : payload.liveClasses.filter((lc) => clampId(lc.tutorId) === uid)
+  for (const cls of writableClasses) {
+    const lcid = clampId(cls.id)
+    await safeUpsertDoc(['liveClasses', lcid], (createdAtVal, isCreate) => {
+      const base = toFirestoreLiveClass(cls, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Assessments
+  const writableAssessments = isAdminUser
+    ? payload.assessments
+    : payload.assessments.filter((a) => clampId(a.tutorId) === uid)
+  for (const asmt of writableAssessments) {
+    const asid = clampId(asmt.id)
+    await safeUpsertDoc(['assessments', asid], (createdAtVal, isCreate) => {
+      const base = toFirestoreAssessment(asmt, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Assessment Attempts
+  const assessmentById = new Map(payload.assessments.map((a) => [a.id, a]))
+  const writableAttempts = isAdminUser
+    ? payload.assessmentAttempts
+    : payload.assessmentAttempts.filter((att) => {
+        const asmt = assessmentById.get(att.assessmentId)
+        return clampId(att.studentId) === uid || (asmt && clampId(asmt.tutorId) === uid)
+      })
+  for (const att of writableAttempts) {
+    const attId = clampId(att.id)
+    const tutorId = assessmentById.get(att.assessmentId)?.tutorId || uid
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['assessmentAttempts', attId])
+      if (snap.exists() && snap.data().status === 'published') continue
+      if (!snap.exists() && att.tutorApproved) continue
+    }
+    await safeUpsertDoc(['assessmentAttempts', attId], (createdAtVal, isCreate) => {
+      const base = toFirestoreAssessmentAttempt(att, tutorId, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Course Questions
+  const writableQuestions = isAdminUser
+    ? payload.courseQuestions
+    : payload.courseQuestions.filter((q) => {
+        const c = courseById.get(q.courseId)
+        return clampId(q.studentId) === uid || (c && clampId(c.tutorId) === uid)
+      })
+  for (const q of writableQuestions) {
+    const qid = clampId(q.id)
+    const tutorId = courseById.get(q.courseId)?.tutorId || uid
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['courseQuestions', qid])
+      if (snap.exists() && clampId(tutorId) !== uid) continue
+    }
+    await safeUpsertDoc(['courseQuestions', qid], (createdAtVal, isCreate) => {
+      const base = toFirestoreCourseQuestion(q, tutorId, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Tutor Reviews
+  const writableReviews = isAdminUser
+    ? payload.tutorReviews
+    : payload.tutorReviews.filter((r) => clampId(r.studentId) === uid || clampId(r.tutorId) === uid)
+  for (const rev of writableReviews) {
+    const rid = clampId(rev.id)
+    if (!isAdminUser) {
+      const snap = await safeGetDoc(['tutorReviews', rid])
+      if (snap.exists() && clampId(rev.tutorId) !== uid) continue
+      if (!snap.exists() && (clampId(rev.studentId) !== uid || rev.isHidden)) continue
+    }
+    await safeUpsertDoc(['tutorReviews', rid], (createdAtVal, isCreate) => {
+      const base = toFirestoreTutorReview(rev, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Complaints
+  const writableComplaints = isAdminUser
+    ? payload.complaints
+    : payload.complaints.filter((c) => clampId(c.reporterId) === uid)
+  for (const comp of writableComplaints) {
+    const cid = clampId(comp.id)
+    const snap = await safeGetDoc(['complaints', cid])
+    if (snap.exists() && ['resolved', 'dismissed'].includes(String(snap.data().status))) {
+      continue
+    }
+    if (!isAdminUser && (snap.exists() || comp.status !== 'open')) continue
+    await safeUpsertDoc(['complaints', cid], (createdAtVal, isCreate) => {
+      const base = toFirestoreComplaint(comp, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+  }
+
+  // Conversations & Master Gate members + messages
+  const writableConversations = isAdminUser
+    ? payload.conversations
+    : payload.conversations.filter((c) => c.participantIds.some((p) => clampId(p) === uid))
+  for (const conv of writableConversations) {
+    const convId = clampId(conv.id)
+    const participantIds = clampStrList(conv.participantIds, 10, 128).map((p) => clampId(p))
+    const creatorId = clampId(conv.participantIds[0] || uid)
+    await safeUpsertDoc(['conversations', convId], (createdAtVal, isCreate) => {
+      const base = toFirestoreConversation(conv, creatorId, serverTimestamp(), isCreate)
+      return isCreate ? base : { ...base, createdAt: createdAtVal }
+    })
+
+    for (const pid of participantIds) {
+      const memSnap = await safeGetDoc(['conversations', convId, 'members', pid])
+      if (!memSnap.exists()) {
+        try {
+          await setDoc(doc(db, 'conversations', convId, 'members', pid), {
+            uid: pid,
+            role: 'student',
+            joinedAt: serverTimestamp(),
+          })
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `conversations/${convId}/members/${pid}`)
+        }
+      }
+    }
+
+    for (const msg of conv.messages) {
+      const msgId = clampId(msg.id)
+      if (!isAdminUser && clampId(msg.senderId) !== uid) continue
+      const msgSnap = await safeGetDoc(['conversations', convId, 'messages', msgId])
+      if (!msgSnap.exists()) {
+        try {
+          await setDoc(doc(db, 'conversations', convId, 'messages', msgId), {
+            id: msgId,
+            senderId: clampId(msg.senderId),
+            senderName: clampStr(msg.senderName, 120, 'User'),
+            senderRole: msg.senderRole,
+            participantIds,
+            body: clampStr(msg.body, 4000),
+            createdAt: serverTimestamp(),
+          })
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `conversations/${convId}/messages/${msgId}`)
+        }
+      }
+    }
+  }
+}

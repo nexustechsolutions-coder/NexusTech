@@ -1,0 +1,2115 @@
+import crypto from 'node:crypto'
+import type { NextRequest } from 'next/server'
+import { letterGrade } from '@/lib/format'
+import { calculateCommission } from '@/lib/finance/commission'
+import { markProseAnswerWithAI, isAiConfigured } from '@/lib/integrations/ai'
+import { dispatchNotificationMessage } from '@/lib/integrations/notifications'
+import { LEGACY_DEMO_ID_SET } from '@/lib/legacy-demo-ids'
+import { initiateGatewayCheckout } from '@/lib/integrations/payments'
+import {
+  getRawSessionToken,
+  hashPassword,
+  verifyPassword,
+  verifySessionToken,
+} from './auth'
+import { getStore, persistStore } from './store'
+import type {
+  AppRole,
+  Assessment,
+  AssessmentAttempt,
+  Certificate,
+  CommissionAgreement,
+  Course,
+  CourseQuestion,
+  CourseResource,
+  EducationLevel,
+  Enrollment,
+  LiveClass,
+  PaymentTransaction,
+  PayoutBatch,
+  Question,
+  TutorApplication,
+  TutorProfile,
+  TutorReview,
+  User,
+} from '@/lib/types'
+
+function uuid(prefix: string) {
+  return `${prefix}-${crypto.randomUUID().slice(0, 12)}`
+}
+
+export function addAuditLog(params: {
+  actorId: string
+  actorName: string
+  action: string
+  entityType: string
+  entityId?: string
+  details?: Record<string, unknown>
+}) {
+  const store = getStore()
+  store.auditLogs.unshift({
+    id: uuid('aud'),
+    actorId: params.actorId,
+    actorName: params.actorName,
+    action: params.action,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    details: params.details,
+    createdAt: new Date().toISOString(),
+  })
+}
+
+export function pushNotification(params: {
+  userId: string
+  category: string
+  title: string
+  body: string
+  link?: string
+}) {
+  const store = getStore()
+  store.notifications.unshift({
+    id: uuid('notif'),
+    userId: params.userId,
+    category: params.category,
+    title: params.title,
+    body: params.body,
+    link: params.link,
+    createdAt: new Date().toISOString(),
+  })
+  const user = store.users.find((u) => u.id === params.userId)
+  if (user) {
+    dispatchNotificationMessage({
+      channel: 'email',
+      to: user.email,
+      subject: params.title,
+      body: params.body,
+    })
+  }
+}
+
+export async function getAuthenticatedUser(req?: NextRequest): Promise<User | null> {
+  const token = await getRawSessionToken(req)
+  if (!token) return null
+  const payload = verifySessionToken(token)
+  if (!payload) return null
+  const store = getStore()
+  const user = store.users.find((u) => u.id === payload.userId)
+  if (!user || user.isSuspended) return null
+  return user
+}
+
+export function isAdminClaimed(): boolean {
+  const store = getStore()
+  const admin = store.users.find((u) => u.roles.includes('admin'))
+  return Boolean(admin?.passwordHash || process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim())
+}
+
+export function claimInitialAdmin(password: string): User {
+  const store = getStore()
+  if (password.length < 8) {
+    throw new Error('Administrator password must be at least 8 characters.')
+  }
+  if (isAdminClaimed()) {
+    throw new Error('Administrator account has already been claimed.')
+  }
+  const admin = store.users.find((u) => u.roles.includes('admin'))
+  if (!admin) {
+    throw new Error('Administrator account record not found.')
+  }
+  admin.passwordHash = hashPassword(password)
+  addAuditLog({
+    actorId: admin.id,
+    actorName: admin.fullName,
+    action: 'CLAIM_INITIAL_ADMIN',
+    entityType: 'user',
+    entityId: admin.id,
+  })
+  persistStore()
+  return admin
+}
+
+export function registerAccount(params: {
+  fullName: string
+  email: string
+  password: string
+  phone?: string
+  intendedRole?: 'student' | 'tutor'
+  educationLevel?: EducationLevel
+  isMinor?: boolean
+  guardianName?: string
+  guardianRelationship?: string
+  guardianPhone?: string
+  guardianEmail?: string
+  guardianConsent?: boolean
+}): User {
+  const store = getStore()
+  const email = params.email.trim().toLowerCase()
+  if (store.users.some((u) => u.email.toLowerCase() === email)) {
+    throw new Error('An account with this email already exists.')
+  }
+  if (params.isMinor && !params.guardianConsent) {
+    throw new Error('Guardian consent is required for learners under 18.')
+  }
+  const userId = uuid('usr')
+  const user: User = {
+    id: userId,
+    email,
+    fullName: params.fullName.trim(),
+    phone: params.phone?.trim(),
+    // Never grant admin or tutor self-elevation; tutor role is granted only upon admin verification!
+    roles: ['student'],
+    activeRole: 'student',
+    emailVerified: true,
+    isSuspended: false,
+    passwordHash: hashPassword(params.password),
+    createdAt: new Date().toISOString(),
+  }
+  store.users.push(user)
+  store.studentProfiles.push({
+    userId,
+    educationLevel: params.educationLevel || 'Senior School',
+    learningInterests: ['Mathematics'],
+    isMinor: Boolean(params.isMinor),
+    guardian: params.isMinor
+      ? {
+          fullName: params.guardianName || '',
+          relationship: params.guardianRelationship || 'Parent / Guardian',
+          phone: params.guardianPhone || '',
+          email: params.guardianEmail || '',
+          consentGranted: Boolean(params.guardianConsent),
+          consentTimestamp: new Date().toISOString(),
+        }
+      : undefined,
+  })
+
+  if (params.intendedRole === 'tutor') {
+    store.tutorApplications.push({
+      id: uuid('app'),
+      userId,
+      fullLegalName: user.fullName,
+      email: user.email,
+      phone: user.phone || '',
+      residentialAddress: '',
+      idNumber: '',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 0,
+      qualificationsSummary: '',
+      referencesSummary: '',
+      subjects: [],
+      levels: [],
+      status: 'draft',
+      documents: [],
+      identityVerified: false,
+      qualificationsVerified: false,
+      safeguardingVerified: false,
+      createdAt: new Date().toISOString(),
+    })
+  }
+
+  pushNotification({
+    userId,
+    category: 'account',
+    title: 'Welcome to Nexus E-Learning',
+    body:
+      params.intendedRole === 'tutor'
+        ? 'Your account is ready. Complete your tutor verification application to start teaching.'
+        : 'Your student account is active. Explore courses and verified tutors anytime.',
+    link: params.intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard',
+  })
+
+  addAuditLog({
+    actorId: userId,
+    actorName: user.fullName,
+    action: 'REGISTER_ACCOUNT',
+    entityType: 'user',
+    entityId: userId,
+    details: { intendedRole: params.intendedRole || 'student' },
+  })
+  persistStore()
+  return user
+}
+
+export function authenticateUser(email: string, password: string): User {
+  const store = getStore()
+  const user = store.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase())
+  if (!user) {
+    throw new Error('Invalid email or password.')
+  }
+  if (user.isSuspended) {
+    throw new Error('This account has been suspended. Please contact support.')
+  }
+  // Check ADMIN_BOOTSTRAP_PASSWORD override if user is admin and env var is set
+  if (user.roles.includes('admin') && process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim()) {
+    if (password === process.env.ADMIN_BOOTSTRAP_PASSWORD.trim()) {
+      return user
+    }
+  }
+  if (!user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+    throw new Error('Invalid email or password.')
+  }
+  return user
+}
+
+export function requestPasswordReset(email: string): { resetToken?: string } {
+  const store = getStore()
+  const user = store.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase())
+  if (!user) return {}
+  const token = crypto.randomBytes(20).toString('hex')
+  store.passwordResetTokens.push({
+    token,
+    userId: user.id,
+    expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+    used: false,
+  })
+  dispatchNotificationMessage({
+    channel: 'email',
+    to: user.email,
+    subject: 'Nexus E-Learning Password Reset',
+    body: `Use reset token ${token} to reset your password within 30 minutes.`,
+  })
+  persistStore()
+  return process.env.NODE_ENV === 'production' ? {} : { resetToken: token }
+}
+
+export function resetPasswordWithToken(token: string, newPassword: string): void {
+  const store = getStore()
+  const record = store.passwordResetTokens.find(
+    (t) => t.token === token && !t.used && new Date(t.expiresAt).getTime() > Date.now(),
+  )
+  if (!record) {
+    throw new Error('Invalid or expired password reset token.')
+  }
+  const user = store.users.find((u) => u.id === record.userId)
+  if (!user) throw new Error('User account not found.')
+  user.passwordHash = hashPassword(newPassword)
+  record.used = true
+  persistStore()
+}
+
+// Tutor Applications & Verification -------------------------------------------
+
+export function upsertTutorApplication(
+  userId: string,
+  input: Omit<
+    TutorApplication,
+    | 'id'
+    | 'userId'
+    | 'status'
+    | 'documents'
+    | 'identityVerified'
+    | 'qualificationsVerified'
+    | 'safeguardingVerified'
+    | 'createdAt'
+  > & {
+    submitNow?: boolean
+    newDocuments?: { kind: TutorApplication['documents'][number]['kind']; fileName: string; mimeType: string; sizeBytes: number }[]
+  },
+): TutorApplication {
+  const store = getStore()
+  let app = store.tutorApplications.find((a) => a.userId === userId)
+  if (!app) {
+    app = {
+      id: uuid('app'),
+      userId,
+      fullLegalName: input.fullLegalName,
+      email: input.email,
+      phone: input.phone,
+      residentialAddress: input.residentialAddress,
+      idNumber: input.idNumber,
+      teachingType: input.teachingType,
+      teachesMinors: input.teachesMinors,
+      tscNumber: input.tscNumber,
+      experienceYears: input.experienceYears,
+      qualificationsSummary: input.qualificationsSummary,
+      referencesSummary: input.referencesSummary,
+      subjects: input.subjects,
+      levels: input.levels,
+      status: input.submitNow ? 'submitted' : 'draft',
+      documents: [],
+      identityVerified: false,
+      qualificationsVerified: false,
+      safeguardingVerified: false,
+      submittedAt: input.submitNow ? new Date().toISOString() : undefined,
+      createdAt: new Date().toISOString(),
+    }
+    store.tutorApplications.push(app)
+  } else {
+    if (app.status === 'approved') {
+      throw new Error('Application is already approved.')
+    }
+    app.fullLegalName = input.fullLegalName
+    app.email = input.email
+    app.phone = input.phone
+    app.residentialAddress = input.residentialAddress
+    app.idNumber = input.idNumber
+    app.teachingType = input.teachingType
+    app.teachesMinors = input.teachesMinors
+    app.tscNumber = input.tscNumber
+    app.experienceYears = input.experienceYears
+    app.qualificationsSummary = input.qualificationsSummary
+    app.referencesSummary = input.referencesSummary
+    app.subjects = input.subjects
+    app.levels = input.levels
+    if (input.submitNow) {
+      app.status = 'submitted'
+      app.submittedAt = new Date().toISOString()
+    }
+  }
+
+  if (input.newDocuments?.length) {
+    for (const d of input.newDocuments) {
+      app.documents.push({
+        id: uuid('doc'),
+        applicationId: app.id,
+        kind: d.kind,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        sizeBytes: d.sizeBytes,
+        storagePath: `private/tutor-docs/${app.id}/${Date.now()}-${d.fileName}`,
+        uploadedAt: new Date().toISOString(),
+      })
+    }
+  }
+
+  if (input.submitNow) {
+    const admins = store.users.filter((u) => u.roles.includes('admin'))
+    for (const admin of admins) {
+      pushNotification({
+        userId: admin.id,
+        category: 'verification',
+        title: 'New tutor application submitted',
+        body: `${app.fullLegalName} submitted verification documents for review.`,
+        link: '/admin/tutor-applications',
+      })
+    }
+  }
+
+  persistStore()
+  return app
+}
+
+export function reviewTutorApplication(params: {
+  applicationId: string
+  admin: User
+  status: 'under_review' | 'info_required' | 'approved' | 'rejected'
+  reviewerNotes: string
+  identityVerified: boolean
+  qualificationsVerified: boolean
+  safeguardingVerified: boolean
+  initialPlatformPercent?: number
+}): TutorApplication {
+  const store = getStore()
+  const app = store.tutorApplications.find((a) => a.id === params.applicationId)
+  if (!app) throw new Error('Tutor application not found.')
+
+  app.status = params.status
+  app.reviewerId = params.admin.id
+  app.reviewerNotes = params.reviewerNotes
+  app.identityVerified = params.identityVerified
+  app.qualificationsVerified = params.qualificationsVerified
+  app.safeguardingVerified = params.safeguardingVerified
+
+  if (params.status === 'approved' || params.status === 'rejected') {
+    app.decidedAt = new Date().toISOString()
+  }
+
+  if (params.status === 'approved') {
+    const applicant = store.users.find((u) => u.id === app.userId)
+    if (applicant) {
+      if (!applicant.roles.includes('tutor')) applicant.roles.push('tutor')
+      applicant.activeRole = 'tutor'
+    }
+    const existingTutor = store.tutorProfiles.find((t) => t.userId === app.userId)
+    if (!existingTutor) {
+      const slug = `${app.fullLegalName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${app.userId.slice(-4)}`
+      store.tutorProfiles.push({
+        userId: app.userId,
+        slug,
+        name: app.fullLegalName,
+        title: `${app.subjects[0] || 'Subject'} Educator`,
+        verified: true,
+        suspended: false,
+        subjects: app.subjects.length ? app.subjects : ['Mathematics'],
+        levels: app.levels.length ? app.levels : ['Senior School'],
+        bio: app.qualificationsSummary || 'Verified educator on Nexus E-Learning.',
+        methodology: 'Structured lessons, live Q&A and rubric-guided assessments.',
+        qualifications: app.qualificationsSummary
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        experienceYears: app.experienceYears,
+        rating: 5.0,
+        reviewCount: 0,
+        availability: 'Flexible',
+        joinedAt: new Date().toISOString().slice(0, 10),
+      })
+    } else {
+      existingTutor.verified = true
+      existingTutor.suspended = false
+    }
+
+    // Create initial commission agreement awaiting tutor acceptance if none exists
+    const hasAgreement = store.commissionAgreements.some((ag) => ag.tutorId === app.userId)
+    if (!hasAgreement) {
+      const platformPct = params.initialPlatformPercent ?? store.settings.defaultPlatformCommissionPercent
+      createCommissionAgreement({
+        tutorId: app.userId,
+        admin: params.admin,
+        platformPercent: platformPct,
+        applicableServices: 'Courses, live classes & assessments',
+        effectiveFrom: new Date().toISOString().slice(0, 10),
+      })
+    }
+  }
+
+  pushNotification({
+    userId: app.userId,
+    category: 'verification',
+    title: `Tutor application update: ${params.status.replace('_', ' ')}`,
+    body: params.reviewerNotes || 'Your tutor application status has been updated.',
+    link: '/tutor/application',
+  })
+
+  addAuditLog({
+    actorId: params.admin.id,
+    actorName: params.admin.fullName,
+    action: `TUTOR_APPLICATION_${params.status.toUpperCase()}`,
+    entityType: 'tutor_application',
+    entityId: app.id,
+    details: {
+      applicantId: app.userId,
+      identityVerified: params.identityVerified,
+      qualificationsVerified: params.qualificationsVerified,
+      safeguardingVerified: params.safeguardingVerified,
+    },
+  })
+
+  persistStore()
+  return app
+}
+
+// Commission Agreements -------------------------------------------------------
+
+export function createCommissionAgreement(params: {
+  tutorId: string
+  admin: User
+  platformPercent: number
+  applicableServices: string
+  effectiveFrom: string
+}): CommissionAgreement {
+  const store = getStore()
+  if (params.platformPercent < 0 || params.platformPercent > 100) {
+    throw new Error('Platform commission percentage must be between 0 and 100.')
+  }
+  const tutor = store.tutorProfiles.find((t) => t.userId === params.tutorId)
+  if (!tutor) throw new Error('Tutor profile not found.')
+
+  const existingVersions = store.commissionAgreements
+    .filter((a) => a.tutorId === params.tutorId)
+    .map((a) => a.version)
+  const nextVersion = existingVersions.length ? Math.max(...existingVersions) + 1 : 1
+
+  const agreement: CommissionAgreement = {
+    id: uuid('agr'),
+    tutorId: params.tutorId,
+    tutorName: tutor.name,
+    version: nextVersion,
+    platformPercent: params.platformPercent,
+    tutorPercent: 100 - params.platformPercent,
+    applicableServices: params.applicableServices,
+    status: 'pending_acceptance',
+    effectiveFrom: params.effectiveFrom,
+    approvedBy: params.admin.id,
+    createdAt: new Date().toISOString(),
+  }
+
+  store.commissionAgreements.unshift(agreement)
+  pushNotification({
+    userId: params.tutorId,
+    category: 'agreement',
+    title: `Revenue-sharing agreement v${nextVersion} ready for acceptance`,
+    body: `Terms: ${agreement.tutorPercent}% tutor share / ${agreement.platformPercent}% platform commission.`,
+    link: '/tutor/earnings',
+  })
+  addAuditLog({
+    actorId: params.admin.id,
+    actorName: params.admin.fullName,
+    action: 'CREATE_COMMISSION_AGREEMENT',
+    entityType: 'commission_agreement',
+    entityId: agreement.id,
+    details: { tutorId: params.tutorId, version: nextVersion, platformPercent: params.platformPercent },
+  })
+  persistStore()
+  return agreement
+}
+
+export function acceptCommissionAgreement(agreementId: string, tutorUser: User): CommissionAgreement {
+  const store = getStore()
+  const agreement = store.commissionAgreements.find((a) => a.id === agreementId)
+  if (!agreement) throw new Error('Agreement not found.')
+  if (agreement.tutorId !== tutorUser.id) throw new Error('Forbidden.')
+  if (agreement.status !== 'pending_acceptance') {
+    throw new Error('Agreement is not awaiting acceptance.')
+  }
+
+  // Supersede previous active agreement for this tutor
+  for (const existing of store.commissionAgreements) {
+    if (existing.tutorId === tutorUser.id && existing.status === 'active') {
+      existing.status = 'superseded'
+    }
+  }
+  agreement.status = 'active'
+  agreement.acceptedAt = new Date().toISOString()
+
+  addAuditLog({
+    actorId: tutorUser.id,
+    actorName: tutorUser.fullName,
+    action: 'ACCEPT_COMMISSION_AGREEMENT',
+    entityType: 'commission_agreement',
+    entityId: agreement.id,
+    details: { version: agreement.version, tutorPercent: agreement.tutorPercent },
+  })
+  persistStore()
+  return agreement
+}
+
+// Courses & Materials ---------------------------------------------------------
+
+export function createCourse(
+  tutorUser: User,
+  input: {
+    title: string
+    subject: string
+    level: EducationLevel
+    summary: string
+    methodology: string
+    objectives: string[]
+    assessmentApproach: string
+    liveClassesPerWeek: number
+    maxEnrollment?: number
+    modules: { title: string; lessons: { title: string; isPreview?: boolean; durationMinutes?: number }[] }[]
+    plans: { label: string; durationDays: number; priceKes: number }[]
+    submitForReview: boolean
+  },
+): Course {
+  const store = getStore()
+  const tutor = store.tutorProfiles.find((t) => t.userId === tutorUser.id)
+  if (!tutor || !tutor.verified || tutor.suspended) {
+    throw new Error('Only verified, active tutors can create courses.')
+  }
+  const activeAgreement = store.commissionAgreements.find(
+    (a) => a.tutorId === tutorUser.id && a.status === 'active',
+  )
+  if (input.submitForReview && !activeAgreement) {
+    throw new Error(
+      'You must accept an active revenue-sharing commission agreement before submitting a paid course for publication.',
+    )
+  }
+
+  const courseId = `${input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${crypto.randomUUID().slice(0, 4)}`
+  const course: Course = {
+    id: courseId,
+    tutorId: tutorUser.id,
+    title: input.title.trim(),
+    subject: input.subject,
+    level: input.level,
+    summary: input.summary.trim(),
+    methodology: input.methodology.trim(),
+    objectives: input.objectives.filter(Boolean),
+    assessmentApproach: input.assessmentApproach.trim(),
+    liveClassesPerWeek: input.liveClassesPerWeek,
+    maxEnrollment: input.maxEnrollment,
+    modules: input.modules.map((m, mi) => ({
+      id: uuid('mod'),
+      title: m.title,
+      position: mi + 1,
+      lessons: m.lessons.map((l, li) => ({
+        id: uuid('les'),
+        title: l.title,
+        position: li + 1,
+        isPreview: Boolean(l.isPreview),
+        isPublished: true,
+        durationMinutes: l.durationMinutes || 30,
+      })),
+    })),
+    plans: input.plans.map((p) => ({
+      id: uuid('plan'),
+      label: p.label,
+      durationDays: p.durationDays,
+      priceKes: p.priceKes,
+    })),
+    status: input.submitForReview ? 'pending_review' : 'draft',
+    enrolledCount: 0,
+    createdAt: new Date().toISOString(),
+  }
+
+  store.courses.unshift(course)
+  addAuditLog({
+    actorId: tutorUser.id,
+    actorName: tutorUser.fullName,
+    action: 'CREATE_COURSE',
+    entityType: 'course',
+    entityId: course.id,
+    details: { status: course.status },
+  })
+  persistStore()
+  return course
+}
+
+export function reviewCourseStatus(params: {
+  courseId: string
+  admin: User
+  status: 'published' | 'suspended' | 'draft'
+  notes?: string
+}): Course {
+  const store = getStore()
+  const course = store.courses.find((c) => c.id === params.courseId)
+  if (!course) throw new Error('Course not found.')
+
+  if (params.status === 'published') {
+    const tutor = store.tutorProfiles.find((t) => t.userId === course.tutorId)
+    if (!tutor || !tutor.verified || tutor.suspended) {
+      throw new Error('Cannot publish course: tutor is not verified or is suspended.')
+    }
+    const agreement = store.commissionAgreements.find(
+      (a) => a.tutorId === course.tutorId && a.status === 'active',
+    )
+    if (!agreement) {
+      throw new Error('Cannot publish paid course: tutor has not accepted an active commission agreement.')
+    }
+  }
+
+  course.status = params.status
+  pushNotification({
+    userId: course.tutorId,
+    category: 'course',
+    title: `Course "${course.title}" status: ${params.status}`,
+    body: params.notes || `An administrator updated your course status to ${params.status}.`,
+    link: '/tutor/courses',
+  })
+  addAuditLog({
+    actorId: params.admin.id,
+    actorName: params.admin.fullName,
+    action: `COURSE_${params.status.toUpperCase()}`,
+    entityType: 'course',
+    entityId: course.id,
+    details: { notes: params.notes },
+  })
+  persistStore()
+  return course
+}
+
+export function addCourseResource(
+  tutorUser: User,
+  input: Omit<CourseResource, 'id' | 'storagePath' | 'position' | 'createdAt'>,
+): CourseResource {
+  const store = getStore()
+  const course = store.courses.find((c) => c.id === input.courseId)
+  if (!course) throw new Error('Course not found.')
+  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+    throw new Error('Forbidden.')
+  }
+  const existingCount = store.courseResources.filter((r) => r.courseId === input.courseId).length
+  const resource: CourseResource = {
+    ...input,
+    id: uuid('res'),
+    storagePath: `private/course-materials/${input.courseId}/${Date.now()}-${input.fileName}`,
+    position: existingCount + 1,
+    createdAt: new Date().toISOString(),
+  }
+  store.courseResources.push(resource)
+  persistStore()
+  return resource
+}
+
+// Subscriptions, Payments & Commission Accounting -----------------------------
+
+export function refreshSubscriptionExpiries(): void {
+  const store = getStore()
+  const now = Date.now()
+  let changed = false
+  for (const enr of store.enrollments) {
+    if (enr.status === 'active' && new Date(enr.expiresAt).getTime() <= now) {
+      enr.status = 'expired'
+      changed = true
+    } else if (
+      enr.status === 'active' &&
+      !enr.expiryNotified &&
+      new Date(enr.expiresAt).getTime() - now <= 7 * 86_400_000
+    ) {
+      enr.expiryNotified = true
+      const course = store.courses.find((c) => c.id === enr.courseId)
+      pushNotification({
+        userId: enr.studentId,
+        category: 'subscription',
+        title: `${course?.title || 'Course'} subscription expiring soon`,
+        body: 'Your subscription expires within 7 days. Renew to maintain access to materials and live classes.',
+        link: '/student/courses',
+      })
+      changed = true
+    }
+  }
+  if (changed) persistStore()
+}
+
+export function hasActiveEnrollment(studentId: string, courseId: string): boolean {
+  refreshSubscriptionExpiries()
+  const store = getStore()
+  return store.enrollments.some(
+    (e) =>
+      e.studentId === studentId &&
+      e.courseId === courseId &&
+      e.status === 'active' &&
+      new Date(e.expiresAt).getTime() > Date.now(),
+  )
+}
+
+export async function initiateEnrollmentPayment(params: {
+  student: User
+  courseId: string
+  planId: string
+  idempotencyKey: string
+  channel: 'mpesa' | 'card'
+  phone?: string
+}) {
+  refreshSubscriptionExpiries()
+  const store = getStore()
+
+  // Idempotency: return existing payment if key already seen
+  const existingByKey = store.paymentTransactions.find(
+    (p) => p.idempotencyKey === params.idempotencyKey,
+  )
+  if (existingByKey) {
+    return {
+      transaction: existingByKey,
+      mode: existingByKey.provider === 'dev_sandbox' ? ('dev_sandbox' as const) : ('live' as const),
+      instructions: 'Existing checkout session retrieved via idempotency key.',
+    }
+  }
+
+  const course = store.courses.find((c) => c.id === params.courseId)
+  if (!course || course.status !== 'published') {
+    throw new Error('Course is not available for enrollment.')
+  }
+  const plan = course.plans.find((p) => p.id === params.planId)
+  if (!plan) throw new Error('Selected subscription plan not found.')
+
+  if (hasActiveEnrollment(params.student.id, course.id)) {
+    throw new Error('You already have an active subscription to this course.')
+  }
+  if (course.maxEnrollment && course.enrolledCount >= course.maxEnrollment) {
+    throw new Error('This course has reached maximum enrollment capacity.')
+  }
+
+  const txId = uuid('pay')
+  const gateway = await initiateGatewayCheckout({
+    transactionId: txId,
+    amountKes: plan.priceKes,
+    email: params.student.email,
+    phone: params.phone || params.student.phone,
+    courseTitle: course.title,
+    planLabel: plan.label,
+    channel: params.channel,
+  })
+
+  const tx: PaymentTransaction = {
+    id: txId,
+    studentId: params.student.id,
+    courseId: course.id,
+    coursePlanId: plan.id,
+    planLabel: plan.label,
+    provider: gateway.provider,
+    providerReference: gateway.providerReference,
+    idempotencyKey: params.idempotencyKey,
+    amountMinor: plan.priceKes * 100,
+    feesMinor: Math.round(plan.priceKes * 100 * 0.025),
+    currency: 'KES',
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  }
+  store.paymentTransactions.unshift(tx)
+  persistStore()
+
+  return {
+    transaction: tx,
+    mode: gateway.mode,
+    instructions: gateway.instructions,
+  }
+}
+
+export function verifyAndCompletePayment(params: {
+  paymentId: string
+  actorId: string
+  actorName: string
+  providerReference?: string
+}): { transaction: PaymentTransaction; enrollment: Enrollment } {
+  const store = getStore()
+  const tx = store.paymentTransactions.find((p) => p.id === params.paymentId)
+  if (!tx) throw new Error('Payment transaction not found.')
+
+  // Prevent duplicate enrollment & duplicate payment processing
+  if (tx.status === 'succeeded') {
+    const existingEnr = store.enrollments.find((e) => e.paymentId === tx.id)
+    if (existingEnr) {
+      return { transaction: tx, enrollment: existingEnr }
+    }
+  }
+  if (tx.status === 'refunded' || tx.status === 'failed') {
+    throw new Error(`Cannot verify payment in ${tx.status} state.`)
+  }
+
+  const course = store.courses.find((c) => c.id === tx.courseId)
+  if (!course) throw new Error('Course not found.')
+  const plan = course.plans.find((p) => p.id === tx.coursePlanId)
+  if (!plan) throw new Error('Course plan not found.')
+
+  if (hasActiveEnrollment(tx.studentId, tx.courseId)) {
+    throw new Error('Student already has an active enrollment for this course.')
+  }
+
+  const agreement = store.commissionAgreements.find(
+    (a) => a.tutorId === course.tutorId && a.status === 'active',
+  )
+  if (!agreement) {
+    throw new Error('Tutor does not have an active accepted commission agreement.')
+  }
+
+  const split = calculateCommission(
+    tx.amountMinor,
+    {
+      agreementId: agreement.id,
+      version: agreement.version,
+      platformPercent: agreement.platformPercent,
+      tutorPercent: agreement.tutorPercent,
+    },
+    tx.feesMinor,
+  )
+
+  const now = new Date()
+  const expiresAt = new Date(now.getTime() + plan.durationDays * 86_400_000)
+
+  tx.status = 'succeeded'
+  tx.verifiedAt = now.toISOString()
+  if (params.providerReference) tx.providerReference = params.providerReference
+
+  const enrollment: Enrollment = {
+    id: uuid('enr'),
+    studentId: tx.studentId,
+    courseId: course.id,
+    planId: plan.id,
+    planLabel: plan.label,
+    paymentId: tx.id,
+    status: 'active',
+    startsAt: now.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+    completedLessonIds: [],
+    expiryNotified: false,
+    createdAt: now.toISOString(),
+  }
+  store.enrollments.unshift(enrollment)
+  course.enrolledCount += 1
+
+  store.tutorEarnings.unshift({
+    id: uuid('earn'),
+    paymentId: tx.id,
+    courseId: course.id,
+    tutorId: course.tutorId,
+    agreementId: split.agreement.agreementId,
+    agreementVersion: split.agreement.version,
+    platformPercent: split.agreement.platformPercent,
+    tutorPercent: split.agreement.tutorPercent,
+    grossMinor: split.grossMinor,
+    feesMinor: split.feesMinor,
+    netMinor: split.netMinor,
+    tutorShareMinor: split.tutorShareMinor,
+    platformShareMinor: split.platformShareMinor,
+    status: 'available',
+    createdAt: now.toISOString(),
+  })
+
+  store.platformLedger.unshift({
+    id: uuid('led'),
+    paymentId: tx.id,
+    entryType: 'commission_credit',
+    amountMinor: split.platformShareMinor,
+    currency: 'KES',
+    description: `${split.agreement.platformPercent}% commission on ${course.title} (${plan.label})`,
+    createdAt: now.toISOString(),
+  })
+
+  pushNotification({
+    userId: tx.studentId,
+    category: 'enrollment',
+    title: `Enrolled in ${course.title}`,
+    body: `Your ${plan.label} subscription is active until ${expiresAt.toISOString().slice(0, 10)}.`,
+    link: `/student/courses/${course.id}`,
+  })
+  pushNotification({
+    userId: course.tutorId,
+    category: 'earnings',
+    title: `New enrollment in ${course.title}`,
+    body: `Net tutor share KES ${Math.round(split.tutorShareMinor / 100)} (${split.agreement.tutorPercent}%) added to available earnings.`,
+    link: '/tutor/earnings',
+  })
+
+  addAuditLog({
+    actorId: params.actorId,
+    actorName: params.actorName,
+    action: 'VERIFY_PAYMENT_AND_ENROLL',
+    entityType: 'payment_transaction',
+    entityId: tx.id,
+    details: {
+      courseId: course.id,
+      amountMinor: tx.amountMinor,
+      agreementId: agreement.id,
+      agreementVersion: agreement.version,
+      tutorShareMinor: split.tutorShareMinor,
+      platformShareMinor: split.platformShareMinor,
+    },
+  })
+
+  persistStore()
+  return { transaction: tx, enrollment }
+}
+
+export function processRefund(params: {
+  paymentId: string
+  admin: User
+  reason: string
+}) {
+  const store = getStore()
+  const tx = store.paymentTransactions.find((p) => p.id === params.paymentId)
+  if (!tx || tx.status !== 'succeeded') {
+    throw new Error('Only succeeded payments can be refunded.')
+  }
+  tx.status = 'refunded'
+  const enr = store.enrollments.find((e) => e.paymentId === tx.id)
+  if (enr) enr.status = 'refunded'
+  const earning = store.tutorEarnings.find((e) => e.paymentId === tx.id)
+  if (earning) earning.status = 'reversed'
+
+  store.refunds.unshift({
+    id: uuid('ref'),
+    paymentId: tx.id,
+    studentId: tx.studentId,
+    amountMinor: tx.amountMinor,
+    reason: params.reason,
+    status: 'completed',
+    processedBy: params.admin.id,
+    processedAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+  })
+
+  store.platformLedger.unshift({
+    id: uuid('led'),
+    paymentId: tx.id,
+    entryType: 'refund_debit',
+    amountMinor: -(earning?.platformShareMinor || tx.amountMinor),
+    currency: 'KES',
+    description: `Refund processed for payment ${tx.providerReference}: ${params.reason}`,
+    createdAt: new Date().toISOString(),
+  })
+
+  addAuditLog({
+    actorId: params.admin.id,
+    actorName: params.admin.fullName,
+    action: 'PROCESS_REFUND',
+    entityType: 'payment_transaction',
+    entityId: tx.id,
+    details: { reason: params.reason, amountMinor: tx.amountMinor },
+  })
+  persistStore()
+  return tx
+}
+
+export function createWeeklyPayoutBatch(admin: User): PayoutBatch {
+  const store = getStore()
+  const available = store.tutorEarnings.filter((e) => e.status === 'available' && !e.payoutBatchId)
+  if (!available.length) {
+    throw new Error('No available tutor earnings ready for a payout batch.')
+  }
+  const byTutor = new Map<string, number>()
+  for (const e of available) {
+    byTutor.set(e.tutorId, (byTutor.get(e.tutorId) || 0) + e.tutorShareMinor)
+  }
+
+  const batchId = uuid('batch')
+  const items: PayoutBatch['items'] = []
+  let totalMinor = 0
+
+  for (const [tutorId, amountMinor] of byTutor.entries()) {
+    const tutor = store.tutorProfiles.find((t) => t.userId === tutorId)
+    items.push({
+      id: uuid('pitem'),
+      batchId,
+      tutorId,
+      tutorName: tutor?.name || tutorId,
+      amountMinor,
+      status: 'pending',
+    })
+    totalMinor += amountMinor
+  }
+
+  for (const e of available) {
+    e.payoutBatchId = batchId
+  }
+
+  const today = new Date().toISOString().slice(0, 10)
+  const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10)
+  const batch: PayoutBatch = {
+    id: batchId,
+    periodStart: weekAgo,
+    periodEnd: today,
+    status: 'draft',
+    totalMinor,
+    items,
+    createdAt: new Date().toISOString(),
+  }
+  store.payoutBatches.unshift(batch)
+  addAuditLog({
+    actorId: admin.id,
+    actorName: admin.fullName,
+    action: 'CREATE_PAYOUT_BATCH',
+    entityType: 'payout_batch',
+    entityId: batchId,
+    details: { totalMinor, tutorCount: items.length },
+  })
+  persistStore()
+  return batch
+}
+
+export function updatePayoutBatchStatus(params: {
+  batchId: string
+  admin: User
+  action: 'approve' | 'reconcile' | 'suspend'
+  providerReference?: string
+}): PayoutBatch {
+  const store = getStore()
+  const batch = store.payoutBatches.find((b) => b.id === params.batchId)
+  if (!batch) throw new Error('Payout batch not found.')
+
+  if (params.action === 'approve') {
+    batch.status = 'approved'
+    batch.approvedBy = params.admin.id
+    batch.approvedAt = new Date().toISOString()
+    for (const item of batch.items) item.status = 'approved'
+  } else if (params.action === 'suspend') {
+    batch.status = 'suspended'
+    for (const item of batch.items) item.status = 'suspended'
+  } else if (params.action === 'reconcile') {
+    if (!params.providerReference?.trim()) {
+      throw new Error('Verified provider payout reference is required before marking a payout completed.')
+    }
+    batch.status = 'completed'
+    batch.reconciledBy = params.admin.id
+    batch.reconciledAt = new Date().toISOString()
+    batch.providerReference = params.providerReference.trim()
+    for (const item of batch.items) {
+      item.status = 'completed'
+      item.providerReference = `${params.providerReference.trim()}-${item.tutorId.slice(-4)}`
+      item.paidAt = batch.reconciledAt
+      pushNotification({
+        userId: item.tutorId,
+        category: 'payout',
+        title: `Weekly payout completed (KES ${Math.round(item.amountMinor / 100)})`,
+        body: `Reference ${item.providerReference} reconciled by finance admin.`,
+        link: '/tutor/earnings',
+      })
+    }
+    for (const e of store.tutorEarnings) {
+      if (e.payoutBatchId === batch.id) e.status = 'paid'
+    }
+  }
+
+  addAuditLog({
+    actorId: params.admin.id,
+    actorName: params.admin.fullName,
+    action: `PAYOUT_BATCH_${params.action.toUpperCase()}`,
+    entityType: 'payout_batch',
+    entityId: batch.id,
+    details: { providerReference: params.providerReference, totalMinor: batch.totalMinor },
+  })
+  persistStore()
+  return batch
+}
+
+// Assessments, Server-Side Timing, Deterministic & AI Marking ------------------
+
+export function createAssessment(
+  tutorUser: User,
+  input: Omit<Assessment, 'id' | 'tutorId' | 'createdAt' | 'questionIds'> & {
+    questions: Omit<Question, 'id' | 'tutorId' | 'assessmentId' | 'createdAt'>[]
+  },
+): Assessment {
+  const store = getStore()
+  const course = store.courses.find((c) => c.id === input.courseId)
+  if (!course) throw new Error('Course not found.')
+  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+    throw new Error('Forbidden.')
+  }
+  const hasUnapproved = input.questions.some((q) => !q.tutorApproved)
+  if (input.isPublished && hasUnapproved) {
+    throw new Error('All AI-generated questions must be reviewed and approved by the tutor before publication.')
+  }
+
+  const assessmentId = uuid('asm')
+  const createdQuestions: Question[] = input.questions.map((q) => ({
+    ...q,
+    id: uuid('q'),
+    tutorId: tutorUser.id,
+    courseId: input.courseId,
+    assessmentId,
+    options: q.options.map((o) => ({ ...o, id: o.id || uuid('opt') })),
+    createdAt: new Date().toISOString(),
+  }))
+
+  store.questions.push(...createdQuestions)
+  const totalMarks = createdQuestions.reduce((sum, q) => sum + q.marks, 0) || input.totalMarks
+
+  const assessment: Assessment = {
+    id: assessmentId,
+    courseId: input.courseId,
+    tutorId: tutorUser.id,
+    title: input.title,
+    description: input.description,
+    instructions: input.instructions,
+    topic: input.topic,
+    kind: input.kind,
+    totalMarks,
+    passMark: Math.min(input.passMark, totalMarks),
+    isTimed: input.isTimed,
+    timeLimitMinutes: input.timeLimitMinutes,
+    opensAt: input.opensAt,
+    closesAt: input.closesAt,
+    maxAttempts: input.maxAttempts,
+    randomizeQuestions: input.randomizeQuestions,
+    randomizeOptions: input.randomizeOptions,
+    allowLateSubmission: input.allowLateSubmission,
+    showFeedbackAfterSubmit: input.showFeedbackAfterSubmit,
+    isPublished: input.isPublished,
+    resultsPublished: false,
+    questionIds: createdQuestions.map((q) => q.id),
+    createdAt: new Date().toISOString(),
+  }
+  store.assessments.unshift(assessment)
+  persistStore()
+  return assessment
+}
+
+export function startAssessmentAttempt(student: User, assessmentId: string): AssessmentAttempt {
+  const store = getStore()
+  const assessment = store.assessments.find((a) => a.id === assessmentId && a.isPublished)
+  if (!assessment) throw new Error('Assessment not found or not published.')
+  if (!hasActiveEnrollment(student.id, assessment.courseId)) {
+    throw new Error('Active course enrollment is required to take this assessment.')
+  }
+
+  const now = Date.now()
+  if (assessment.opensAt && now < new Date(assessment.opensAt).getTime()) {
+    throw new Error('This assessment has not opened yet.')
+  }
+  if (assessment.closesAt && !assessment.allowLateSubmission && now > new Date(assessment.closesAt).getTime()) {
+    throw new Error('The submission window for this assessment has closed.')
+  }
+
+  const existingAttempts = store.assessmentAttempts.filter(
+    (att) => att.assessmentId === assessmentId && att.studentId === student.id,
+  )
+  const inProgress = existingAttempts.find((att) => att.status === 'in_progress')
+  if (inProgress) return inProgress
+
+  if (existingAttempts.length >= assessment.maxAttempts) {
+    throw new Error(`Maximum attempts (${assessment.maxAttempts}) reached for this assessment.`)
+  }
+
+  const serverDeadlineAt =
+    assessment.isTimed && assessment.timeLimitMinutes
+      ? new Date(now + assessment.timeLimitMinutes * 60_000).toISOString()
+      : undefined
+
+  const attempt: AssessmentAttempt = {
+    id: uuid('att'),
+    assessmentId,
+    studentId: student.id,
+    attemptNumber: existingAttempts.length + 1,
+    status: 'in_progress',
+    startedAt: new Date(now).toISOString(),
+    serverDeadlineAt,
+    answers: [],
+    suspiciousEvents: [],
+    autoScore: 0,
+    tutorApproved: false,
+    markingHistory: [],
+  }
+  store.assessmentAttempts.unshift(attempt)
+  persistStore()
+  return attempt
+}
+
+export function saveAttemptAnswers(params: {
+  student: User
+  attemptId: string
+  answers: { questionId: string; selectedOptionId?: string; textResponse?: string; fileName?: string }[]
+  suspiciousEvent?: string
+}): AssessmentAttempt {
+  const store = getStore()
+  const attempt = store.assessmentAttempts.find((a) => a.id === params.attemptId)
+  if (!attempt || attempt.studentId !== params.student.id) throw new Error('Attempt not found.')
+  if (attempt.status !== 'in_progress') throw new Error('Attempt is already submitted.')
+
+  for (const incoming of params.answers) {
+    const existing = attempt.answers.find((a) => a.questionId === incoming.questionId)
+    if (existing) {
+      existing.selectedOptionId = incoming.selectedOptionId
+      existing.textResponse = incoming.textResponse
+      existing.fileName = incoming.fileName
+    } else {
+      attempt.answers.push({ ...incoming })
+    }
+  }
+  if (params.suspiciousEvent) {
+    attempt.suspiciousEvents.push({
+      event: params.suspiciousEvent,
+      timestamp: new Date().toISOString(),
+    })
+  }
+  persistStore()
+  return attempt
+}
+
+export async function submitAssessmentAttempt(params: {
+  student: User
+  attemptId: string
+  answers: { questionId: string; selectedOptionId?: string; textResponse?: string; fileName?: string }[]
+}): Promise<AssessmentAttempt> {
+  const store = getStore()
+  const attempt = saveAttemptAnswers({
+    student: params.student,
+    attemptId: params.attemptId,
+    answers: params.answers,
+  })
+  const assessment = store.assessments.find((a) => a.id === attempt.assessmentId)
+  if (!assessment) throw new Error('Assessment not found.')
+
+  // Server-side timer check (allow 30s network grace)
+  if (attempt.serverDeadlineAt && Date.now() > new Date(attempt.serverDeadlineAt).getTime() + 30_000) {
+    attempt.suspiciousEvents.push({
+      event: 'Submitted after server deadline',
+      timestamp: new Date().toISOString(),
+    })
+  }
+
+  let autoScore = 0
+  let aiSuggestedTotal = 0
+  let hasSubjective = false
+
+  for (const qId of assessment.questionIds) {
+    const q = store.questions.find((item) => item.id === qId)
+    if (!q) continue
+    let ans = attempt.answers.find((a) => a.questionId === qId)
+    if (!ans) {
+      ans = { questionId: qId }
+      attempt.answers.push(ans)
+    }
+
+    if (q.kind === 'mcq' || q.kind === 'true_false') {
+      const correctOpt = q.options.find((o) => o.isCorrect)
+      const isRight = Boolean(correctOpt && ans.selectedOptionId === correctOpt.id)
+      const earned = isRight ? q.marks : 0
+      ans.autoMarks = earned
+      ans.finalMarks = earned
+      ans.reviewSource = 'deterministic'
+      ans.tutorFeedback = isRight ? 'Correct.' : q.explanation || `Correct answer: ${correctOpt?.label}`
+      autoScore += earned
+      aiSuggestedTotal += earned
+    } else {
+      hasSubjective = true
+      if (isAiConfigured() && ans.textResponse?.trim()) {
+        try {
+          const aiRes = await markProseAnswerWithAI({
+            questionPrompt: q.prompt,
+            modelAnswer: q.modelAnswer || '',
+            rubric: q.rubric || '',
+            maxMarks: q.marks,
+            studentResponse: ans.textResponse,
+          })
+          ans.aiSuggestedMarks = aiRes.suggestedMarks
+          ans.aiConfidence = aiRes.confidence
+          ans.aiExplanation = aiRes.explanation
+          ans.flaggedUncertain = aiRes.flaggedUncertain
+          ans.tutorFeedback = aiRes.feedback
+          ans.reviewSource = 'ai_suggested'
+          aiSuggestedTotal += aiRes.suggestedMarks
+        } catch {
+          ans.flaggedUncertain = true
+          ans.aiConfidence = 0
+          ans.aiExplanation = 'Awaiting manual tutor review.'
+          ans.reviewSource = 'ai_suggested'
+        }
+      } else {
+        ans.flaggedUncertain = true
+        ans.aiExplanation = isAiConfigured()
+          ? 'Blank response flagged for tutor review.'
+          : 'GEMINI_API_KEY not configured; awaiting tutor manual marking.'
+        ans.reviewSource = 'ai_suggested'
+      }
+    }
+  }
+
+  attempt.submittedAt = new Date().toISOString()
+  attempt.autoScore = autoScore
+  attempt.aiSuggestedScore = Math.round(aiSuggestedTotal * 10) / 10
+
+  // Objective-only assessments can be marked immediately, while subjective assessments ALWAYS require tutor supervision!
+  if (!hasSubjective) {
+    attempt.status = 'marked'
+    attempt.finalScore = autoScore
+    attempt.percentage = Math.round((autoScore / assessment.totalMarks) * 1000) / 10
+    attempt.grade = letterGrade(attempt.percentage)
+  } else {
+    attempt.status = 'submitted'
+    pushNotification({
+      userId: assessment.tutorId,
+      category: 'marking',
+      title: `Submission ready for review: ${assessment.title}`,
+      body: `${params.student.fullName} submitted an assessment requiring tutor review.`,
+      link: '/tutor/marking',
+    })
+  }
+
+  persistStore()
+  return attempt
+}
+
+export function reviewMarkingAndOptionallyPublish(params: {
+  attemptId: string
+  reviewer: User
+  overrides: { questionId: string; finalMarks: number; tutorFeedback: string; mode: 'accept' | 'override' }[]
+  tutorComments: string
+  publishNow: boolean
+}): AssessmentAttempt {
+  const store = getStore()
+  const attempt = store.assessmentAttempts.find((a) => a.id === params.attemptId)
+  if (!attempt) throw new Error('Attempt not found.')
+  const assessment = store.assessments.find((a) => a.id === attempt.assessmentId)
+  if (!assessment) throw new Error('Assessment not found.')
+  if (assessment.tutorId !== params.reviewer.id && !params.reviewer.roles.includes('admin')) {
+    throw new Error('Forbidden.')
+  }
+
+  const prevFinal = attempt.finalScore
+  let total = 0
+
+  for (const qId of assessment.questionIds) {
+    const q = store.questions.find((item) => item.id === qId)
+    if (!q) continue
+    let ans = attempt.answers.find((a) => a.questionId === qId)
+    if (!ans) {
+      ans = { questionId: qId }
+      attempt.answers.push(ans)
+    }
+    const upd = params.overrides.find((o) => o.questionId === qId)
+    if (upd) {
+      const clamped = Math.max(0, Math.min(q.marks, upd.finalMarks))
+      ans.finalMarks = clamped
+      ans.tutorFeedback = upd.tutorFeedback
+      ans.reviewSource = upd.mode === 'accept' ? 'tutor_accepted' : 'tutor_override'
+      ans.flaggedUncertain = false
+    } else if (ans.finalMarks === undefined) {
+      ans.finalMarks = ans.autoMarks ?? ans.aiSuggestedMarks ?? 0
+    }
+    total += ans.finalMarks || 0
+  }
+
+  attempt.finalScore = Math.round(total * 10) / 10
+  attempt.percentage = Math.round((attempt.finalScore / assessment.totalMarks) * 1000) / 10
+  attempt.grade = letterGrade(attempt.percentage)
+  attempt.tutorComments = params.tutorComments
+  attempt.tutorApproved = true
+  attempt.status = params.publishNow ? 'published' : 'marked'
+
+  attempt.markingHistory.unshift({
+    actorId: params.reviewer.id,
+    actorName: params.reviewer.fullName,
+    action: params.publishNow ? 'Reviewed marks & published result slip' : 'Reviewed & approved marks',
+    previousScore: prevFinal,
+    newScore: attempt.finalScore,
+    notes: params.tutorComments,
+    timestamp: new Date().toISOString(),
+  })
+
+  addAuditLog({
+    actorId: params.reviewer.id,
+    actorName: params.reviewer.fullName,
+    action: prevFinal !== undefined && prevFinal !== attempt.finalScore ? 'GRADE_OVERRIDE' : 'APPROVE_MARKS',
+    entityType: 'assessment_attempt',
+    entityId: attempt.id,
+    details: { previousScore: prevFinal, newScore: attempt.finalScore, publishNow: params.publishNow },
+  })
+
+  if (params.publishNow) {
+    attempt.publishedAt = new Date().toISOString()
+    if (!attempt.verificationReference) {
+      attempt.verificationReference = `NXL-RES-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+    }
+    pushNotification({
+      userId: attempt.studentId,
+      category: 'assessment',
+      title: `Result published: ${assessment.title}`,
+      body: `Score: ${attempt.finalScore}/${assessment.totalMarks} (${attempt.percentage}% · Grade ${attempt.grade}).`,
+      link: '/student/results',
+    })
+
+    // Auto-award Academic Excellence token if >= 80%
+    if ((attempt.percentage || 0) >= 80) {
+      const token = store.rewardTokens.find((t) => t.id === 'tok-excellence' && t.isActive)
+      const countForStudent = store.studentAchievements.filter(
+        (a) => a.studentId === attempt.studentId && a.tokenId === 'tok-excellence',
+      ).length
+      if (token && countForStudent < token.maxPerStudent) {
+        store.studentAchievements.push({
+          id: uuid('ach'),
+          studentId: attempt.studentId,
+          tokenId: token.id,
+          courseId: assessment.courseId,
+          awardedBy: params.reviewer.id,
+          reason: `Scored ${attempt.percentage}% on ${assessment.title}.`,
+          awardedAt: new Date().toISOString(),
+        })
+      }
+    }
+
+    // Auto-issue pass certificate if passed and none exists for this course
+    if ((attempt.finalScore || 0) >= assessment.passMark) {
+      const existingCert = store.certificates.find(
+        (c) => c.studentId === attempt.studentId && c.courseId === assessment.courseId && !c.isRevoked,
+      )
+      if (!existingCert) {
+        const student = store.users.find((u) => u.id === attempt.studentId)
+        const course = store.courses.find((c) => c.id === assessment.courseId)
+        const tutor = store.tutorProfiles.find((t) => t.userId === assessment.tutorId)
+        if (student && course && tutor) {
+          store.certificates.unshift({
+            id: uuid('cert'),
+            studentId: student.id,
+            studentName: student.fullName,
+            courseId: course.id,
+            courseTitle: course.title,
+            tutorId: tutor.userId,
+            tutorName: tutor.name,
+            certificateNumber: `NXL-CERT-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 89999)}`,
+            verificationCode: `VRF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+            kind: 'assessment_pass',
+            isRevoked: false,
+            issuedAt: new Date().toISOString(),
+          })
+        }
+      }
+    }
+  }
+
+  persistStore()
+  return attempt
+}
+
+export function verifyCertificatePublic(code: string): {
+  valid: boolean
+  certificate?: {
+    certificateNumber: string
+    verificationCode: string
+    studentInitialsOrName: string
+    courseTitle: string
+    tutorName: string
+    kind: Certificate['kind']
+    issuedAt: string
+    isRevoked: boolean
+  }
+} {
+  const store = getStore()
+  const clean = code.trim().toUpperCase()
+  const cert = store.certificates.find(
+    (c) => c.verificationCode.toUpperCase() === clean || c.certificateNumber.toUpperCase() === clean,
+  )
+  if (!cert) return { valid: false }
+  return {
+    valid: !cert.isRevoked,
+    certificate: {
+      certificateNumber: cert.certificateNumber,
+      verificationCode: cert.verificationCode,
+      studentInitialsOrName: cert.studentName,
+      courseTitle: cert.courseTitle,
+      tutorName: cert.tutorName,
+      kind: cert.kind,
+      issuedAt: cert.issuedAt,
+      isRevoked: cert.isRevoked,
+    },
+  }
+}
+
+export function createLiveClass(
+  tutorUser: User,
+  input: {
+    courseId: string
+    title: string
+    description: string
+    scheduledStart: string
+    durationMinutes: number
+  },
+): LiveClass {
+  const store = getStore()
+  const course = store.courses.find((c) => c.id === input.courseId)
+  if (!course) throw new Error('Course not found.')
+  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+    throw new Error('Forbidden.')
+  }
+
+  const clsId = uuid('cls')
+  const liveClass: LiveClass = {
+    id: clsId,
+    courseId: course.id,
+    tutorId: course.tutorId,
+    title: input.title.trim(),
+    description: input.description.trim(),
+    scheduledStart: input.scheduledStart,
+    durationMinutes: input.durationMinutes,
+    status: 'scheduled',
+    roomName: `nexus-${clsId}`,
+    attendees: [],
+    createdAt: new Date().toISOString(),
+  }
+  store.liveClasses.unshift(liveClass)
+
+  // Notify enrolled students
+  const enrolled = store.enrollments.filter(
+    (e) => e.courseId === course.id && e.status === 'active',
+  )
+  for (const enr of enrolled) {
+    pushNotification({
+      userId: enr.studentId,
+      category: 'live_class',
+      title: `Live class scheduled: ${liveClass.title}`,
+      body: `${course.title} · ${new Date(liveClass.scheduledStart).toLocaleString('en-KE')}`,
+      link: '/student/classes',
+    })
+  }
+  persistStore()
+  return liveClass
+}
+
+export function submitTutorReview(params: {
+  student: User
+  tutorId: string
+  courseId: string
+  teachingQuality: number
+  clarity: number
+  responsiveness: number
+  organization: number
+  comment: string
+}): TutorReview {
+  const store = getStore()
+  const enrolled = store.enrollments.some(
+    (e) => e.studentId === params.student.id && e.courseId === params.courseId,
+  )
+  if (!enrolled) {
+    throw new Error('Only students who have enrolled in this course can submit a verified review.')
+  }
+  const duplicate = store.tutorReviews.some(
+    (r) => r.studentId === params.student.id && r.courseId === params.courseId,
+  )
+  if (duplicate) {
+    throw new Error('You have already reviewed this course.')
+  }
+
+  const avg = Math.round(
+    ((params.teachingQuality + params.clarity + params.responsiveness + params.organization) / 4) * 10,
+  ) / 10
+  const review: TutorReview = {
+    id: uuid('rev'),
+    tutorId: params.tutorId,
+    studentId: params.student.id,
+    studentName: params.student.fullName,
+    courseId: params.courseId,
+    teachingQuality: params.teachingQuality,
+    clarity: params.clarity,
+    responsiveness: params.responsiveness,
+    organization: params.organization,
+    rating: Math.round(avg),
+    comment: params.comment.trim(),
+    isHidden: false,
+    date: new Date().toISOString().slice(0, 10),
+  }
+  store.tutorReviews.unshift(review)
+
+  // Recalculate tutor rating
+  const tutor = store.tutorProfiles.find((t) => t.userId === params.tutorId)
+  if (tutor) {
+    const visible = store.tutorReviews.filter((r) => r.tutorId === params.tutorId && !r.isHidden)
+    const sum = visible.reduce((acc, r) => acc + r.rating, 0)
+    tutor.reviewCount = visible.length
+    tutor.rating = visible.length ? Math.round((sum / visible.length) * 10) / 10 : 5.0
+  }
+
+  persistStore()
+  return review
+}
+
+export function getRecommendedCoursesForStudent(studentId: string, limit = 4): Course[] {
+  const store = getStore()
+  const profile = store.studentProfiles.find((s) => s.userId === studentId)
+  const enrolledIds = new Set(
+    store.enrollments.filter((e) => e.studentId === studentId).map((e) => e.courseId),
+  )
+
+  return store.courses
+    .filter((c) => c.status === 'published' && !enrolledIds.has(c.id))
+    .map((c) => {
+      const tutor = store.tutorProfiles.find((t) => t.userId === c.tutorId)
+      let score = 0
+      if (profile?.learningInterests.includes(c.subject)) score += 3
+      if (profile?.educationLevel === c.level) score += 2.5
+      if (tutor) {
+        score += (tutor.rating - 4.0) * 1.5
+        // Fair visibility boost for newly verified tutors
+        const joinedMs = Date.now() - new Date(tutor.joinedAt).getTime()
+        if (joinedMs < 120 * 86_400_000) score += 1.5
+      }
+      score += Math.min(c.modules.length * 0.3, 1.5)
+      return { course: c, score }
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.course)
+}
+
+export function createCourseQuestion(params: {
+  student: User
+  courseId: string
+  lessonId?: string
+  title: string
+  body: string
+  attachmentName?: string
+}): CourseQuestion {
+  const store = getStore()
+  if (!hasActiveEnrollment(params.student.id, params.courseId)) {
+    throw new Error('Active enrollment required to post questions.')
+  }
+  const course = store.courses.find((c) => c.id === params.courseId)
+  const lesson = course?.modules.flatMap((m) => m.lessons).find((l) => l.id === params.lessonId)
+  const question: CourseQuestion = {
+    id: uuid('cq'),
+    courseId: params.courseId,
+    lessonId: params.lessonId,
+    lessonTitle: lesson?.title,
+    studentId: params.student.id,
+    studentName: params.student.fullName,
+    title: params.title.trim(),
+    body: params.body.trim(),
+    attachmentName: params.attachmentName,
+    isResolved: false,
+    isSharedWithClass: true,
+    replies: [],
+    createdAt: new Date().toISOString(),
+  }
+  store.courseQuestions.unshift(question)
+  if (course) {
+    pushNotification({
+      userId: course.tutorId,
+      category: 'qa',
+      title: `New question in ${course.title}`,
+      body: `${params.student.fullName}: ${question.title}`,
+      link: '/tutor/messages',
+    })
+  }
+  persistStore()
+  return question
+}
+
+export function createQuestionReply(params: {
+  user: User
+  questionId: string
+  body: string
+  isPrivate?: boolean
+  shareWithClass?: boolean
+}) {
+  const store = getStore()
+  const q = store.courseQuestions.find((item) => item.id === params.questionId)
+  if (!q) throw new Error('Question not found.')
+  const role: AppRole = params.user.roles.includes('tutor')
+    ? 'tutor'
+    : params.user.roles.includes('admin')
+      ? 'admin'
+      : 'student'
+
+  q.replies.push({
+    id: uuid('rep'),
+    authorId: params.user.id,
+    authorName: params.user.fullName,
+    authorRole: role,
+    body: params.body.trim(),
+    isPrivate: Boolean(params.isPrivate),
+    createdAt: new Date().toISOString(),
+  })
+  if (params.shareWithClass !== undefined) {
+    q.isSharedWithClass = params.shareWithClass
+  }
+  if (q.studentId !== params.user.id) {
+    pushNotification({
+      userId: q.studentId,
+      category: 'qa',
+      title: `Reply to your question: ${q.title}`,
+      body: params.body.slice(0, 120),
+      link: '/student/questions',
+    })
+  }
+  persistStore()
+  return q
+}
+
+function mergeRecordsById<T extends { id: string }>(existing: T[], incoming: Partial<T>[] | undefined): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return
+  const byId = new Map(existing.map((item, idx) => [item.id, idx]))
+  for (const raw of incoming) {
+    if (!raw.id || typeof raw.id !== 'string' || LEGACY_DEMO_ID_SET.has(raw.id)) continue
+    const idx = byId.get(raw.id)
+    if (idx !== undefined) {
+      existing[idx] = { ...existing[idx], ...raw }
+    } else {
+      existing.push(raw as T)
+      byId.set(raw.id, existing.length - 1)
+    }
+  }
+}
+
+export function upsertFirebaseUser(params: {
+  uid: string
+  email: string
+  fullName?: string
+  intendedRole?: 'student' | 'tutor'
+}): User {
+  const store = getStore()
+  const email = params.email.trim().toLowerCase()
+  const isBootstrappedAdmin = email === 'nexustech8601@gmail.com'
+
+  let user = store.users.find(
+    (u) => u.firebaseUid === params.uid || u.id === params.uid || u.email.toLowerCase() === email,
+  )
+
+  if (user) {
+    if (user.isSuspended) {
+      throw new Error('This account has been suspended. Please contact support.')
+    }
+    user.firebaseUid = params.uid
+    user.emailVerified = true
+    if (params.fullName && !user.fullName) {
+      user.fullName = params.fullName.trim()
+    }
+    if (isBootstrappedAdmin && !user.roles.includes('admin')) {
+      user.roles = [...user.roles, 'admin']
+      user.activeRole = 'admin'
+    }
+    persistStore()
+    return user
+  }
+
+  const userId = isBootstrappedAdmin ? 'user-admin-01' : params.uid
+  const existingAdmin = isBootstrappedAdmin ? store.users.find((u) => u.id === 'user-admin-01') : undefined
+  if (existingAdmin) {
+    existingAdmin.firebaseUid = params.uid
+    existingAdmin.emailVerified = true
+    persistStore()
+    return existingAdmin
+  }
+
+  user = {
+    id: userId,
+    firebaseUid: params.uid,
+    email,
+    fullName: (params.fullName || email.split('@')[0] || 'Nexus Learner').trim(),
+    roles: isBootstrappedAdmin ? ['admin'] : ['student'],
+    activeRole: isBootstrappedAdmin ? 'admin' : 'student',
+    emailVerified: true,
+    isSuspended: false,
+    createdAt: new Date().toISOString(),
+  }
+  store.users.push(user)
+
+  if (!isBootstrappedAdmin) {
+    store.studentProfiles.push({
+      userId,
+      educationLevel: 'Senior School',
+      learningInterests: ['Mathematics'],
+      isMinor: false,
+    })
+
+    if (params.intendedRole === 'tutor') {
+      store.tutorApplications.push({
+        id: uuid('app'),
+        userId,
+        fullLegalName: user.fullName,
+        email: user.email,
+        phone: '',
+        residentialAddress: '',
+        idNumber: '',
+        teachingType: 'Academic School',
+        teachesMinors: false,
+        experienceYears: 0,
+        qualificationsSummary: '',
+        referencesSummary: '',
+        subjects: [],
+        levels: [],
+        status: 'draft',
+        documents: [],
+        identityVerified: false,
+        qualificationsVerified: false,
+        safeguardingVerified: false,
+        createdAt: new Date().toISOString(),
+      })
+    }
+  }
+
+  addAuditLog({
+    actorId: user.id,
+    actorName: user.fullName,
+    action: 'GOOGLE_SIGN_IN',
+    entityType: 'user',
+    entityId: user.id,
+  })
+  persistStore()
+  return user
+}
+
+export function hydrateStoreFromFirestore(params: {
+  payload: Record<string, unknown>
+  user: User | null
+}): void {
+  const store = getStore()
+  const p = params.payload
+
+  if (Array.isArray(p.courses)) {
+    const incomingCourses = p.courses as Partial<Course>[]
+    const safeCourses = params.user?.roles.includes('admin')
+      ? incomingCourses
+      : incomingCourses.filter(
+          (c) => c.status === 'published' || (params.user && c.tutorId === params.user.id),
+        )
+    mergeRecordsById(store.courses, safeCourses)
+  }
+
+  if (Array.isArray(p.tutorProfiles)) {
+    for (const raw of p.tutorProfiles as Partial<TutorProfile>[]) {
+      if (!raw.userId || LEGACY_DEMO_ID_SET.has(raw.userId)) continue
+      const isPublic = raw.verified === true && raw.suspended === false
+      const isOwnerOrAdmin = params.user && (params.user.roles.includes('admin') || raw.userId === params.user.id)
+      if (!isPublic && !isOwnerOrAdmin) continue
+      const idx = store.tutorProfiles.findIndex((t) => t.userId === raw.userId)
+      if (idx >= 0) {
+        store.tutorProfiles[idx] = { ...store.tutorProfiles[idx], ...raw }
+      } else {
+        store.tutorProfiles.push({
+          userId: raw.userId,
+          slug: raw.slug || raw.userId,
+          name: raw.name || 'Tutor',
+          title: raw.title || 'Verified Tutor',
+          verified: Boolean(raw.verified),
+          suspended: Boolean(raw.suspended),
+          subjects: raw.subjects || [],
+          levels: raw.levels || [],
+          bio: raw.bio || '',
+          methodology: raw.methodology || '',
+          qualifications: raw.qualifications || [],
+          experienceYears: Number(raw.experienceYears || 0),
+          rating: Number(raw.rating || 5),
+          reviewCount: Number(raw.reviewCount || 0),
+          availability: raw.availability || 'Flexible',
+          joinedAt: raw.joinedAt || new Date().toISOString(),
+        })
+      }
+    }
+  }
+
+  if (Array.isArray(p.tutorReviews)) {
+    const revs = (p.tutorReviews as Partial<TutorReview>[]).filter(
+      (r) => r.isHidden === false || params.user?.roles.includes('admin'),
+    )
+    mergeRecordsById(store.tutorReviews, revs)
+  }
+
+  if (Array.isArray(p.certificates)) {
+    const certs = (p.certificates as Partial<Certificate>[]).filter(
+      (c) => c.isRevoked === false || params.user?.roles.includes('admin'),
+    )
+    mergeRecordsById(store.certificates, certs)
+  }
+
+  if (p.settings && typeof p.settings === 'object') {
+    const s = p.settings as Record<string, unknown>
+    if (typeof s.defaultPlatformCommissionPercent === 'number') {
+      store.settings.defaultPlatformCommissionPercent = s.defaultPlatformCommissionPercent
+    }
+    if (typeof s.defaultTutorSharePercent === 'number') {
+      store.settings.defaultTutorSharePercent = s.defaultTutorSharePercent
+    }
+    if (s.payoutSchedule === 'weekly' || s.payoutSchedule === 'biweekly') {
+      store.settings.payoutSchedule = s.payoutSchedule
+    }
+    if (typeof s.minPayoutKes === 'number') store.settings.minPayoutKes = s.minPayoutKes
+    if (typeof s.allowTutorSelfRegistration === 'boolean') {
+      store.settings.allowTutorSelfRegistration = s.allowTutorSelfRegistration
+    }
+    if (typeof s.requireGuardianConsentForMinors === 'boolean') {
+      store.settings.requireGuardianConsentForMinors = s.requireGuardianConsentForMinors
+    }
+    if (typeof s.maintenanceMode === 'boolean') store.settings.maintenanceMode = s.maintenanceMode
+    if (typeof s.supportEmail === 'string') store.settings.supportEmail = s.supportEmail
+  }
+
+  if (params.user) {
+    const isAdmin = params.user.roles.includes('admin')
+    const uid = params.user.id
+
+    if (Array.isArray(p.tutorApplications)) {
+      const apps = (p.tutorApplications as Partial<TutorApplication>[]).filter(
+        (a) => isAdmin || a.userId === uid,
+      )
+      mergeRecordsById(store.tutorApplications, apps)
+    }
+    if (Array.isArray(p.enrollments)) {
+      const enrs = (p.enrollments as Partial<Enrollment>[]).filter(
+        (e) => isAdmin || e.studentId === uid,
+      )
+      mergeRecordsById(store.enrollments, enrs)
+    }
+    if (Array.isArray(p.payments)) {
+      const pays = (p.payments as Partial<PaymentTransaction>[]).filter(
+        (tx) => isAdmin || tx.studentId === uid,
+      )
+      mergeRecordsById(store.paymentTransactions, pays)
+    }
+    if (Array.isArray(p.commissionAgreements)) {
+      const ags = (p.commissionAgreements as Partial<CommissionAgreement>[]).filter(
+        (a) => isAdmin || a.tutorId === uid,
+      )
+      mergeRecordsById(store.commissionAgreements, ags)
+    }
+    if (Array.isArray(p.tutorEarnings)) {
+      const earnings = (p.tutorEarnings as { id: string; tutorId?: string }[]).filter(
+        (e) => isAdmin || e.tutorId === uid,
+      )
+      mergeRecordsById(store.tutorEarnings, earnings)
+    }
+    if (Array.isArray(p.liveClasses)) {
+      mergeRecordsById(store.liveClasses, p.liveClasses as Partial<LiveClass>[])
+    }
+    if (Array.isArray(p.assessments)) {
+      mergeRecordsById(store.assessments, p.assessments as Partial<Assessment>[])
+    }
+    if (Array.isArray(p.assessmentAttempts)) {
+      const atts = (p.assessmentAttempts as Partial<AssessmentAttempt>[]).filter(
+        (a) => isAdmin || a.studentId === uid,
+      )
+      mergeRecordsById(store.assessmentAttempts, atts)
+    }
+    if (Array.isArray(p.courseQuestions)) {
+      mergeRecordsById(store.courseQuestions, p.courseQuestions as Partial<CourseQuestion>[])
+    }
+    if (Array.isArray(p.conversations)) {
+      mergeRecordsById(
+        store.conversations,
+        (p.conversations as { id: string; participantIds?: string[] }[]).filter(
+          (c) => isAdmin || (Array.isArray(c.participantIds) && c.participantIds.includes(uid)),
+        ),
+      )
+    }
+    if (Array.isArray(p.notifications)) {
+      mergeRecordsById(
+        store.notifications,
+        (p.notifications as { id: string; userId?: string }[]).filter(
+          (n) => isAdmin || n.userId === uid,
+        ),
+      )
+    }
+    if (Array.isArray(p.complaints)) {
+      mergeRecordsById(
+        store.complaints,
+        (p.complaints as { id: string; reporterId?: string }[]).filter(
+          (c) => isAdmin || c.reporterId === uid,
+        ),
+      )
+    }
+  }
+
+  persistStore()
+}
+
+export function exportSyncPayloadForUser(user: User) {
+  const store = getStore()
+  const isAdmin = user.roles.includes('admin')
+  const uid = user.id
+  const { passwordHash: _ignored, ...safeUser } = user
+
+  return {
+    currentUser: safeUser,
+    studentProfile: store.studentProfiles.find((s) => s.userId === uid),
+    tutorProfiles: isAdmin
+      ? store.tutorProfiles
+      : store.tutorProfiles.filter((t) => t.userId === uid),
+    tutorApplications: isAdmin
+      ? store.tutorApplications
+      : store.tutorApplications.filter((a) => a.userId === uid),
+    courses: isAdmin ? store.courses : store.courses.filter((c) => c.tutorId === uid),
+    courseResources: isAdmin
+      ? store.courseResources
+      : store.courseResources.filter((r) =>
+          store.courses.some((c) => c.id === r.courseId && c.tutorId === uid),
+        ),
+    commissionAgreements: isAdmin
+      ? store.commissionAgreements
+      : store.commissionAgreements.filter((a) => a.tutorId === uid),
+    payments: isAdmin
+      ? store.paymentTransactions
+      : store.paymentTransactions.filter((p) => p.studentId === uid),
+    enrollments: isAdmin
+      ? store.enrollments
+      : store.enrollments.filter((e) => e.studentId === uid),
+    tutorEarnings: isAdmin
+      ? store.tutorEarnings
+      : store.tutorEarnings.filter((e) => e.tutorId === uid),
+    liveClasses: isAdmin
+      ? store.liveClasses
+      : store.liveClasses.filter((lc) => lc.tutorId === uid),
+    assessments: isAdmin
+      ? store.assessments
+      : store.assessments.filter((a) => a.tutorId === uid),
+    assessmentAttempts: isAdmin
+      ? store.assessmentAttempts
+      : store.assessmentAttempts.filter((att) => {
+          const asmt = store.assessments.find((a) => a.id === att.assessmentId)
+          return att.studentId === uid || asmt?.tutorId === uid
+        }),
+    certificates: isAdmin
+      ? store.certificates
+      : store.certificates.filter((c) => c.studentId === uid || c.tutorId === uid),
+    conversations: isAdmin
+      ? store.conversations
+      : store.conversations.filter((c) => c.participantIds.includes(uid)),
+    courseQuestions: isAdmin
+      ? store.courseQuestions
+      : store.courseQuestions.filter((q) => {
+          const c = store.courses.find((co) => co.id === q.courseId)
+          return q.studentId === uid || c?.tutorId === uid
+        }),
+    notifications: isAdmin
+      ? store.notifications
+      : store.notifications.filter((n) => n.userId === uid),
+    tutorReviews: isAdmin
+      ? store.tutorReviews
+      : store.tutorReviews.filter((r) => r.studentId === uid || r.tutorId === uid),
+    complaints: isAdmin
+      ? store.complaints
+      : store.complaints.filter((c) => c.reporterId === uid),
+    settings: store.settings,
+    auditLogs: isAdmin ? store.auditLogs.slice(0, 20) : [],
+  }
+}
+

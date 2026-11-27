@@ -1,0 +1,1461 @@
+# PROJECT: SCHOOL PORTAL PRO
+## Complete Product Requirements, UI/UX Design and Engineering Instructions
+
+Act as a senior software architect, full-stack engineer, database engineer, cybersecurity specialist and professional UI/UX designer.
+
+Your task is to design and develop a complete, production-oriented educational technology marketplace called **School Portal Pro**.
+
+This is not a simple school website or a static learning management system. It is a multi-tutor educational marketplace where independent teachers and educational institutions can register, offer courses, teach students, conduct examinations, manage subscriptions and receive earnings through a centralized platform payment system.
+
+The platform must be professionally designed, secure, efficient, maintainable and capable of scaling as the number of tutors and students increases.
+
+Build the complete application in one integrated project. Do not create disconnected demonstrations or unrelated sample dashboards.
+
+All modules must share the same authentication system, database, permissions and business logic.
+
+---
+
+# 1. TECHNOLOGY STACK AND ARCHITECTURE
+
+Use the following technology stack.
+
+### Frontend
+- Next.js with App Router.
+- TypeScript.
+- Tailwind CSS.
+- shadcn/ui.
+- Lucide icons.
+- React Hook Form.
+- Zod validation.
+
+### Backend
+- Next.js server-side functionality.
+- Server Actions and Route Handlers where appropriate.
+- Supabase PostgreSQL database.
+- Supabase Authentication.
+- Supabase Storage.
+- Supabase Row Level Security (RLS).
+
+### Deployment and source control
+- Vercel for deployment.
+- GitHub for version control.
+- Supabase for backend infrastructure.
+
+### External services
+Design integration layers for:
+- IntaSend or Paystack for M-Pesa and card payments.
+- Daily.co for live video classes.
+- An AI provider for question generation and assisted marking.
+- Email notifications.
+- Optional SMS notifications.
+
+Keep third-party integrations modular. Do not tightly couple the application to one provider.
+
+Do not introduce microservices at this stage. Use a modular monolithic architecture with clearly separated application modules.
+
+The architecture should be simple enough to develop and maintain through v0 while allowing individual components to scale independently later.
+
+Use server-side processing for sensitive operations.
+
+Do not expose private API keys or Supabase service-role keys in frontend code.
+
+---
+
+# 2. PLATFORM IDENTITY AND DESIGN DIRECTION
+
+Product name: School Portal Pro.
+
+Position the product as a premium, modern online education marketplace.
+
+The design should communicate:
+- Trust.
+- Academic excellence.
+- Professionalism.
+- Simplicity.
+- Innovation.
+- Accessibility.
+
+### Visual identity
+
+Use a sophisticated education-focused visual system.
+
+Suggested palette:
+- Primary: Deep navy blue.
+- Secondary: Royal blue.
+- Accent: Teal.
+- Background: Very light cool grey.
+- Cards: White.
+- Text: Dark charcoal.
+- Success: Muted green.
+- Warning: Amber.
+- Error: Muted red.
+
+Use consistent design tokens throughout the application.
+
+### UI requirements
+
+Create:
+- A polished public landing page.
+- Professional navigation.
+- Responsive dashboards.
+- Modern cards.
+- Clean tables.
+- Intuitive forms.
+- Search and filtering.
+- Clear charts.
+- Notification centre.
+- Professional modal dialogs.
+- Consistent typography.
+- Subtle animations.
+- Attractive empty states.
+- Skeleton loading states.
+- Helpful error messages.
+
+Avoid:
+- Overcrowded dashboards.
+- Excessive gradients.
+- Unnecessary animations.
+- Too many colours.
+- Excessive nested navigation.
+- Tiny text.
+- Complicated workflows.
+
+The interface must work beautifully on desktop, tablets and mobile devices.
+
+Use accessible colour contrast, keyboard navigation and clear labels.
+
+Create a consistent design system instead of designing each dashboard independently.
+
+---
+
+# 3. USER TYPES AND ACCESS CONTROL
+
+The platform has four primary user categories.
+
+1. Public visitors.
+2. Students.
+3. Tutors.
+4. Administrators.
+
+Implement role-based access control.
+
+A user must not gain privileges by changing frontend information, URLs or browser requests.
+
+Permissions must be enforced on the server and through database RLS policies.
+
+### Public visitors
+
+Can:
+- Visit the homepage.
+- Browse approved tutors.
+- Browse published courses.
+- View tutor profiles.
+- View course descriptions and outlines.
+- View publicly available ratings.
+- View course pricing.
+- Register as students.
+- Apply to become tutors.
+
+They cannot access protected learning materials or private student information.
+
+### Students
+
+Can:
+- Create accounts.
+- Manage profiles.
+- Browse courses.
+- Purchase subscriptions.
+- Access enrolled courses.
+- Attend live classes.
+- View recorded lessons.
+- View learning materials.
+- Ask questions.
+- Complete examinations.
+- Submit assignments.
+- View results.
+- Download result slips.
+- Earn achievements.
+- Rate eligible tutors.
+
+### Tutors
+
+Can:
+- Apply to become tutors.
+- Manage approved profiles.
+- Create courses.
+- Manage enrolled students.
+- Upload learning materials.
+- Upload recorded lessons.
+- Schedule live classes.
+- Create examinations.
+- Generate assessment questions using AI.
+- Mark and review assessments.
+- Publish results.
+- Send announcements.
+- Respond to questions.
+- Monitor student performance.
+- View earnings and payout records.
+
+Tutors must only access information belonging to their own courses and students.
+
+### Administrators
+
+Have centralized platform management permissions.
+
+Can:
+- Manage users.
+- Verify tutors.
+- Approve courses.
+- Manage subscriptions.
+- Manage payments.
+- Manage commissions.
+- Supervise payouts.
+- Manage assessments and complaints.
+- Moderate content.
+- Manage rewards.
+- Manage certificates.
+- View analytics.
+- Configure platform settings.
+- Review audit logs.
+
+Use a secure, separately controlled administrator role. Do not allow users to promote themselves to administrator.
+
+---
+
+# 4. PUBLIC LANDING PAGE AND COURSE MARKETPLACE
+
+Build an attractive public landing page.
+
+Include:
+
+### Navigation
+- Logo.
+- Home.
+- Explore Courses.
+- Find Tutors.
+- How It Works.
+- About Us.
+- Login.
+- Register.
+- Become a Tutor.
+
+### Hero section
+
+Use a professional headline:
+
+"Learn Without Limits. Connect With the Right Tutors."
+
+Supporting text:
+
+"Discover qualified educators, access interactive learning experiences and achieve your academic goals through one connected platform."
+
+Include:
+- Explore Courses button.
+- Become a Tutor button.
+- Search bar.
+
+### Homepage sections
+
+1. Featured tutors.
+2. Popular subjects.
+3. Trending courses.
+4. How the platform works.
+5. Why choose School Portal Pro.
+6. Verified tutor highlights.
+7. Student testimonials.
+8. Platform statistics.
+9. Frequently asked questions.
+10. Footer with policies and contact information.
+
+### Tutor marketplace
+
+Display approved tutors in attractive cards.
+
+Each card should show:
+- Profile picture.
+- Tutor name.
+- Verification badge.
+- Subjects.
+- Short biography.
+- Rating.
+- Number of verified reviews.
+- Number of courses.
+- Starting subscription price.
+- View Profile button.
+
+Provide search filters for:
+- Subject.
+- Education level.
+- Price range.
+- Tutor rating.
+- Availability.
+- Verified status.
+
+### Tutor profile page
+
+Include:
+- Profile information.
+- Academic qualifications.
+- Teaching experience.
+- Subjects.
+- Teaching methodology.
+- Course outlines.
+- Available courses.
+- Subscription pricing.
+- Ratings and reviews.
+- Introductory video.
+- Available live classes.
+- Preview lessons where authorized.
+
+Provide a clear Enroll button.
+
+Only approved and published tutors and courses should appear publicly.
+
+---
+
+# 5. STUDENT REGISTRATION AND DASHBOARD
+
+Allow students to register using email and password.
+
+Include email verification, secure login, logout and password recovery.
+
+Create a student profile containing:
+- Full name.
+- Profile picture.
+- Phone number.
+- Education level.
+- Learning interests.
+- Relevant academic information.
+
+For younger learners, support appropriate guardian information and consent workflows where required.
+
+### Student dashboard
+
+Design a clean dashboard with:
+
+- Welcome message.
+- Active courses.
+- Subscription status.
+- Upcoming live classes.
+- Recent announcements.
+- Pending assignments.
+- Upcoming examinations.
+- Recent results.
+- Learning progress.
+- Achievement tokens.
+- Recommended courses.
+
+### Student navigation
+
+- Overview.
+- My Courses.
+- Live Classes.
+- Recorded Lessons.
+- Learning Materials.
+- Assessments.
+- Results.
+- Q&A.
+- Announcements.
+- Certificates.
+- Achievements.
+- Messages.
+- Profile.
+- Settings.
+
+Students should have a clear view of their academic activities without needing to navigate complicated menus.
+
+---
+
+# 6. TUTOR APPLICATION AND VERIFICATION
+
+Create a dedicated Become a Tutor application process.
+
+A user applying to become a tutor must submit:
+
+### Identity information
+- Full legal name.
+- Phone number.
+- Email.
+- Residential address.
+- National ID or passport information.
+- Profile photograph.
+
+### Academic and professional qualifications
+- Academic certificates.
+- Relevant transcripts where necessary.
+- CV.
+- Teaching experience.
+- Professional references.
+- TSC registration details where applicable.
+- Other relevant professional qualifications.
+
+Where appropriate, support safeguarding verification, including a Certificate of Good Conduct.
+
+Do not assume every tutor must have TSC registration. Qualification requirements should depend on the type of teaching offered.
+
+### Application workflow
+
+Draft → Submitted → Under Review → Additional Information Required → Approved or Rejected.
+
+The administrator must be able to:
+- View applications.
+- Review uploaded documents.
+- Verify identity.
+- Verify qualifications.
+- Request additional information.
+- Approve applications.
+- Reject applications.
+- Suspend approved tutors.
+- Record verification notes.
+
+All decisions must have timestamps and audit records.
+
+Store identity documents in private Supabase Storage buckets.
+
+Never expose identification documents through public profile URLs.
+
+Only approved tutors can publish courses.
+
+---
+
+# 7. TUTOR ONBOARDING AND REVENUE-SHARING AGREEMENT
+
+This is a critical business requirement.
+
+The platform must collect all student payments centrally.
+
+**Students must pay School Portal Pro, not individual tutors.**
+
+The platform receives the money through its configured payment provider and subsequently calculates the tutor's agreed share.
+
+### Tutor commission agreement
+
+During tutor onboarding, the administrator must negotiate and approve a revenue-sharing percentage.
+
+For example:
+
+- Platform commission: 25%.
+- Tutor share: 75%.
+
+These percentages are illustrative and must be configurable.
+
+Create an agreement containing:
+- Tutor name.
+- Tutor account ID.
+- Agreed platform commission percentage.
+- Agreed tutor percentage.
+- Applicable services.
+- Effective date.
+- Agreement version.
+- Agreement status.
+- Administrator approving the agreement.
+- Tutor acceptance.
+- Acceptance timestamp.
+
+The tutor must explicitly accept the agreement before being allowed to publish paid courses.
+
+### Commission calculation
+
+For each eligible payment:
+
+Gross eligible payment = amount successfully collected.
+
+Platform share = gross eligible payment × agreed platform percentage.
+
+Tutor share = gross eligible payment × agreed tutor percentage.
+
+Apply refunds, payment-provider fees, taxes and other deductions according to clearly configured contractual rules.
+
+Do not silently change the agreed percentage.
+
+Each transaction must use the commission agreement applicable to that transaction.
+
+Store an immutable snapshot of the commission agreement used for every transaction.
+
+### Financial management
+
+Create:
+- Platform revenue ledger.
+- Tutor earnings ledger.
+- Pending earnings.
+- Available earnings.
+- Paid earnings.
+- Refund records.
+- Payment reconciliation.
+- Weekly payout records.
+
+Tutors should see:
+- Total earnings.
+- Pending earnings.
+- Available balance.
+- Previous payouts.
+- Commission percentage.
+- Transaction history.
+
+Administrators should be able to:
+- Configure commission agreements.
+- Review earnings.
+- Approve payout batches.
+- Record payout references.
+- Reconcile transactions.
+- Process refunds.
+- Suspend payouts where necessary.
+
+The default payout schedule should be weekly.
+
+Do not assume that a tutor has been paid merely because a payout record has been created. Only mark a payout completed after successful confirmation or verified administrative reconciliation.
+
+Never allow tutors to receive direct student payments through the platform.
+
+---
+
+# 8. COURSE SUBSCRIPTIONS AND ENROLLMENT
+
+Tutors can create courses with configurable subscription plans.
+
+Supported durations:
+- Monthly.
+- Term-based.
+- Custom duration.
+
+Each course should contain:
+- Title.
+- Description.
+- Subject.
+- Education level.
+- Course objectives.
+- Modules.
+- Topics.
+- Course outline.
+- Teaching methodology.
+- Assessment approach.
+- Pricing.
+- Subscription duration.
+- Maximum enrollment if applicable.
+- Preview content.
+- Course image.
+
+### Enrollment workflow
+
+1. Student selects a course.
+2. Student views the course information and price.
+3. Student selects a subscription plan.
+4. Student proceeds to payment.
+5. Payment is processed by the platform.
+6. Server verifies the payment.
+7. Enrollment is created.
+8. Subscription start and expiry dates are recorded.
+9. Student receives confirmation.
+10. Course access becomes available.
+
+### Subscription management
+
+Track:
+- Payment status.
+- Subscription status.
+- Start date.
+- Expiry date.
+- Renewal history.
+- Refund status.
+
+Statuses:
+- Pending.
+- Active.
+- Expired.
+- Cancelled.
+- Suspended.
+- Refunded.
+
+Send advance expiry notifications.
+
+After expiry, restrict access to protected course content according to platform policy.
+
+Do not delete historical academic records, results or earned certificates because a subscription expires.
+
+Prevent duplicate enrollment and duplicate payment processing.
+
+---
+
+# 9. LEARNING MATERIALS AND RECORDED LESSONS
+
+Tutors should have a dedicated content management system.
+
+Support:
+- PDF notes.
+- Documents.
+- Presentations.
+- Images.
+- Worksheets.
+- Revision materials.
+- Video lessons.
+
+Tutors can:
+- Upload resources.
+- Organize resources into course modules.
+- Add descriptions.
+- Reorder lessons.
+- Publish or unpublish materials.
+- Control availability.
+
+### Student access
+
+Students should view protected materials through the platform.
+
+Use:
+- Private storage buckets.
+- Server-authorized access.
+- Short-lived signed URLs.
+- Secure document viewers.
+- Video streaming integrations.
+- Watermarking where practical.
+
+Disable ordinary download options for restricted learning materials where possible.
+
+Do not claim that screenshots or copying can be completely prevented.
+
+Do not expose permanent public URLs for paid course materials.
+
+---
+
+# 10. LIVE ONLINE CLASSES
+
+Integrate a live video classroom using Daily.co through a provider abstraction.
+
+Tutors should be able to schedule classes from their dashboards.
+
+Required fields:
+- Course.
+- Class title.
+- Description.
+- Date.
+- Start time.
+- Duration.
+- Enrolled student group.
+
+Support:
+- Video conferencing.
+- Audio.
+- Screen sharing.
+- Classroom chat.
+- Attendance tracking.
+- Tutor controls.
+- Participant management.
+- Optional recording.
+
+### Notifications
+
+Notify students when:
+- A class is scheduled.
+- A reminder is due.
+- The tutor starts the class.
+- A class is postponed.
+- A class is cancelled.
+- A recording becomes available.
+
+Only enrolled students with valid access should be admitted.
+
+Generate authorized video-room access server-side.
+
+Do not expose provider API secrets.
+
+---
+
+# 11. EXAMINATION AND ASSESSMENT MANAGEMENT
+
+Build a comprehensive assessment engine.
+
+Tutors should be able to create:
+
+1. Multiple-choice questions.
+2. True/false questions.
+3. Short-answer questions.
+4. Essay questions.
+5. Mixed examinations.
+6. Take-home assignments.
+7. File-submission assessments.
+
+### Examination configuration
+
+Include:
+- Assessment title.
+- Description.
+- Instructions.
+- Course.
+- Topic.
+- Total marks.
+- Pass mark.
+- Time limit.
+- Timed or untimed.
+- Opening date.
+- Closing date.
+- Number of attempts.
+- Question randomization.
+- Option randomization.
+- Late submission settings.
+- Feedback settings.
+- Result publication settings.
+
+### Question bank
+
+Tutors can create and organize reusable questions.
+
+Support:
+- Question text.
+- Question type.
+- Answer options.
+- Correct answer.
+- Marks.
+- Explanation.
+- Difficulty level.
+- Topic.
+- Marking rubric.
+
+### AI question generation
+
+Allow tutors to generate assessments from:
+
+A. A topic or subject.
+
+B. Uploaded learning materials, such as PDFs and notes.
+
+Generate:
+- MCQs.
+- Short answers.
+- Essay questions.
+- Application questions.
+- Different difficulty levels.
+- Suggested correct answers.
+- Marking schemes.
+- Suggested rubrics.
+
+Tutors must review and approve generated questions before publication.
+
+AI must not publish questions automatically without tutor approval by default.
+
+### Automatic marking
+
+Multiple-choice and true/false answers should be marked deterministically using the teacher's answer key.
+
+For short answers and prose:
+- Use tutor-approved model answers.
+- Use tutor-defined rubrics.
+- Compare student responses against expected concepts.
+- Provide suggested marks.
+- Explain marking decisions.
+- Provide feedback.
+- Include confidence indicators.
+- Flag uncertain answers.
+
+### Teacher supervision
+
+Tutors must be able to:
+- Review AI marks.
+- Accept marks.
+- Override marks.
+- Edit feedback.
+- Re-mark submissions.
+- Approve results in batches.
+- View marking history.
+
+All manual changes must be recorded in an audit log.
+
+Never treat AI-generated marks as automatically final for subjective or high-stakes assessments.
+
+### Examination integrity
+
+Implement:
+- Server-side timing.
+- Autosave.
+- Submission timestamps.
+- Attempt limits.
+- Authorized access.
+- Basic suspicious-activity logging.
+- Recovery from temporary network interruptions where possible.
+
+Do not rely solely on the browser clock for timed exams.
+
+---
+
+# 12. STUDENT PROGRESS AND RESULTS
+
+Create a student academic performance dashboard.
+
+Show:
+- Active courses.
+- Completed courses.
+- Lessons completed.
+- Course completion percentage.
+- Live class attendance.
+- Assessment history.
+- Examination scores.
+- Average performance.
+- Progress trends.
+- Tutor feedback.
+- Areas needing improvement.
+
+Tutors should see the corresponding performance information for students in their own courses.
+
+### Result slips
+
+Generate downloadable PDF result slips containing:
+- Platform branding.
+- Student name.
+- Student ID.
+- Tutor name.
+- Course.
+- Assessment.
+- Date.
+- Score.
+- Total marks.
+- Percentage.
+- Grade.
+- Tutor comments.
+- Publication date.
+- Unique verification reference.
+
+Only authorized and published results should appear to students.
+
+### Certificates
+
+Support certificates for:
+- Course completion.
+- Passing assessments.
+- Achievement.
+- Administrator-approved milestones.
+
+Include:
+- Unique certificate number.
+- Student name.
+- Course.
+- Issuing tutor or institution.
+- Issue date.
+- Verification code.
+- QR code where appropriate.
+
+Create a public certificate verification page that does not expose unnecessary personal information.
+
+---
+
+# 13. STUDENT APPRECIATION TOKENS
+
+Create a non-monetary achievements and recognition system.
+
+Administrators configure:
+- Token names.
+- Icons.
+- Award criteria.
+- Achievement categories.
+- Automatic awards.
+- Manual awards.
+- Limits and restrictions.
+
+Example categories:
+- Academic excellence.
+- Consistency.
+- Improvement.
+- Course completion.
+- Attendance.
+- Participation.
+
+Display achievements on the student dashboard.
+
+Prevent unauthorized manipulation of token balances.
+
+Keep an auditable reward history.
+
+Do not introduce monetary redemption unless separately approved and designed.
+
+---
+
+# 14. Q&A, MESSAGING AND ANNOUNCEMENTS
+
+### Student-to-tutor Q&A
+
+Students can:
+- Ask questions.
+- Attach supported files.
+- Link questions to lessons or topics.
+- Receive answers.
+- Receive notifications.
+- Mark questions resolved.
+
+Tutors can:
+- Respond to questions.
+- Reply privately.
+- Share common answers with the class.
+- Search previous questions.
+
+### Announcements
+
+Tutors can send announcements to their enrolled students.
+
+Examples:
+- Upcoming live classes.
+- New materials.
+- Examination reminders.
+- Course updates.
+- Important notices.
+
+### Tutor-admin messaging
+
+Create a separate communication area for tutors and administrators.
+
+Support:
+- Messages.
+- Attachments.
+- Conversation history.
+- Notifications.
+- Support requests.
+
+Add appropriate moderation and safeguarding controls.
+
+---
+
+# 15. RATINGS AND RECOMMENDATIONS
+
+Students who have genuinely enrolled in a course should be able to review the tutor.
+
+Rating categories:
+- Teaching quality.
+- Clarity.
+- Responsiveness.
+- Organization.
+- Overall experience.
+
+Support written reviews.
+
+Prevent unauthorized and duplicate reviews.
+
+Allow tutors to respond to reviews.
+
+Administrators can moderate inappropriate or fraudulent reviews.
+
+Create a recommendation engine using:
+- Student interests.
+- Subject preferences.
+- Education level.
+- Verified ratings.
+- Course quality.
+- Availability.
+- Engagement.
+- Course completion.
+
+Avoid ranking tutors exclusively by review count or popularity.
+
+Provide fair visibility opportunities to new verified tutors.
+
+---
+
+# 16. ADMINISTRATOR CONTROL CENTRE
+
+Build a comprehensive administrator dashboard.
+
+### Overview
+
+Display:
+- Total users.
+- Active students.
+- Approved tutors.
+- Pending tutor applications.
+- Published courses.
+- Active subscriptions.
+- Platform revenue.
+- Tutor earnings.
+- Pending payouts.
+- Upcoming live classes.
+- Recent activities.
+
+### Management modules
+
+1. User management.
+2. Tutor verification.
+3. Course approval.
+4. Student management.
+5. Subscription management.
+6. Payment management.
+7. Commission agreements.
+8. Tutor earnings.
+9. Weekly payouts.
+10. Examination oversight.
+11. AI marking oversight.
+12. Results supervision.
+13. Certificate management.
+14. Rewards management.
+15. Ratings and reviews.
+16. Messaging and support.
+17. Content moderation.
+18. Complaints and disputes.
+19. Platform settings.
+20. Analytics and audit logs.
+
+### Administrator permissions
+
+Administrators must be able to:
+- Approve or suspend tutors.
+- Approve or suspend courses.
+- Configure commissions.
+- Review agreements.
+- Review financial records.
+- Supervise results and marking disputes.
+- Configure platform-wide rules.
+- Award or revoke tokens.
+- Issue or revoke certificates under controlled procedures.
+- Handle complaints.
+- Suspend accounts.
+- Review audit records.
+
+Destructive actions must require confirmation.
+
+Sensitive financial and security operations must be separately permission-controlled.
+
+---
+
+# 17. DATABASE DESIGN
+
+Use PostgreSQL with normalized relationships and appropriate indexes.
+
+Create a maintainable schema covering the following entities:
+
+### Identity and roles
+- profiles
+- user_roles
+- student_profiles
+- tutor_profiles
+- tutor_applications
+- tutor_documents
+- guardian_profiles where required
+
+### Courses
+- courses
+- course_modules
+- course_lessons
+- course_resources
+- course_categories
+
+### Financial system
+- tutor_commission_agreements
+- payment_transactions
+- subscriptions
+- enrollments
+- tutor_earnings
+- platform_ledger
+- payout_batches
+- payout_items
+- refunds
+
+### Live classes
+- live_classes
+- live_class_participants
+- attendance_records
+
+### Assessments
+- assessments
+- questions
+- question_options
+- marking_rubrics
+- assessment_attempts
+- student_answers
+- marking_results
+- marking_reviews
+- assignment_submissions
+
+### Communication
+- conversations
+- messages
+- course_questions
+- question_replies
+- announcements
+- notifications
+
+### Academic records
+- student_progress
+- course_completion
+- result_slips
+- certificates
+- certificate_verifications
+
+### Quality and recognition
+- tutor_reviews
+- tutor_ratings
+- student_achievements
+- reward_tokens
+- reward_transactions
+
+### Administration
+- audit_logs
+- moderation_reports
+- complaints
+- platform_settings
+
+Use UUID primary keys.
+
+Include:
+- Foreign keys.
+- Appropriate unique constraints.
+- Indexes.
+- Timestamps.
+- Status fields.
+- Data validation.
+
+Do not store redundant information unnecessarily.
+
+Create SQL migrations and keep the schema version-controlled.
+
+Do not use one generic JSON field as a substitute for properly modeled financial, enrollment or assessment records.
+
+---
+
+# 18. SECURITY REQUIREMENTS
+
+Security must be implemented as part of the architecture, not added as an afterthought.
+
+### Authentication
+- Secure account registration.
+- Email verification.
+- Password recovery.
+- Secure sessions.
+- Logout.
+- Protected routes.
+- Role verification.
+
+### Database
+- Enable RLS on all user-accessible tables.
+- Deny access by default.
+- Restrict tutors to their own courses and students.
+- Restrict students to their own records and authorized course content.
+- Restrict administrator access to authorized roles.
+- Validate sensitive operations server-side.
+
+### Payments
+- Verify payment webhooks using provider signatures.
+- Use idempotency keys.
+- Never trust client-side payment success.
+- Never create enrollment before verified payment.
+- Prevent duplicate charges.
+- Keep financial audit records.
+- Protect payout operations.
+
+### File uploads
+- Validate file type and size.
+- Restrict upload permissions.
+- Use private storage for sensitive files.
+- Protect uploaded documents.
+- Prevent unauthorized file access.
+- Use signed URLs where appropriate.
+
+### Application security
+- Validate inputs using Zod.
+- Protect against common injection attacks.
+- Apply rate limiting to sensitive endpoints.
+- Protect against unauthorized role changes.
+- Keep API keys in environment variables.
+- Avoid leaking sensitive error information.
+- Record important security events.
+
+### Privacy and safeguarding
+- Protect minors' information.
+- Implement appropriate consent workflows.
+- Restrict inappropriate communications.
+- Provide reporting mechanisms.
+- Define retention and deletion policies.
+- Follow applicable Kenyan data protection requirements.
+
+Never expose:
+- Password hashes.
+- Private identification documents.
+- Payment credentials.
+- Secret API keys.
+- Internal security logs.
+- Private student records.
+
+Create audit trails for:
+- Administrator actions.
+- Tutor approval.
+- Commission changes.
+- Payment changes.
+- Payouts.
+- Grade modifications.
+- Certificate issuance.
+- Account suspensions.
+
+---
+
+# 19. SCALABILITY AND PERFORMANCE
+
+The initial architecture must remain simple.
+
+Do not build microservices or introduce unnecessary infrastructure.
+
+Use:
+- Modular application code.
+- Efficient database queries.
+- PostgreSQL indexes.
+- Pagination.
+- Server-side authorization.
+- Lazy loading where appropriate.
+- Optimized images.
+- External video storage and streaming.
+- Background processing for expensive AI tasks.
+- Caching for suitable public data.
+
+Prepare the architecture to support future:
+- More tutors.
+- More students.
+- More courses.
+- Concurrent examinations.
+- Multiple live classrooms.
+- Large video libraries.
+- Increased AI workloads.
+- More payment transactions.
+
+Do not make the application dependent on one large server process for all operations.
+
+Introduce Redis, dedicated workers or additional infrastructure only when the workload justifies them.
+
+---
+
+# 20. APPLICATION NAVIGATION AND ROUTES
+
+Create a consistent route structure.
+
+### Public
+- /
+- /explore
+- /tutors
+- /tutors/[id]
+- /courses/[id]
+- /about
+- /contact
+- /terms
+- /privacy
+
+### Authentication
+- /login
+- /register
+- /forgot-password
+- /reset-password
+
+### Student
+- /student/dashboard
+- /student/courses
+- /student/courses/[id]
+- /student/classes
+- /student/materials
+- /student/assessments
+- /student/results
+- /student/certificates
+- /student/achievements
+- /student/questions
+- /student/messages
+- /student/settings
+
+### Tutor
+- /tutor/dashboard
+- /tutor/application
+- /tutor/profile
+- /tutor/courses
+- /tutor/courses/new
+- /tutor/students
+- /tutor/classes
+- /tutor/content
+- /tutor/assessments
+- /tutor/question-bank
+- /tutor/marking
+- /tutor/results
+- /tutor/earnings
+- /tutor/announcements
+- /tutor/messages
+- /tutor/settings
+
+### Administrator
+- /admin/dashboard
+- /admin/users
+- /admin/students
+- /admin/tutors
+- /admin/tutor-applications
+- /admin/courses
+- /admin/payments
+- /admin/commissions
+- /admin/payouts
+- /admin/subscriptions
+- /admin/assessments
+- /admin/results
+- /admin/certificates
+- /admin/rewards
+- /admin/reviews
+- /admin/complaints
+- /admin/messages
+- /admin/analytics
+- /admin/audit-logs
+- /admin/settings
+
+Implement navigation according to the authenticated user's role.
+
+---
+
+# 21. DEVELOPMENT AND IMPLEMENTATION INSTRUCTIONS
+
+Build the project as one integrated application.
+
+Do not create a collection of disconnected frontend mockups.
+
+Follow these instructions:
+
+1. Establish the project architecture first.
+2. Build the design system and shared components.
+3. Implement authentication and user roles.
+4. Create the database schema and migrations.
+5. Implement RLS policies.
+6. Build the public marketplace.
+7. Build student and tutor dashboards.
+8. Build the administrator control centre.
+9. Implement course management and enrollment.
+10. Implement centralized payments and commission calculations.
+11. Implement learning content and live classes.
+12. Implement examinations and AI-assisted marking.
+13. Implement progress tracking and academic records.
+14. Implement communication and ratings.
+15. Add administrative oversight.
+16. Add tests and production-readiness checks.
+
+These are internal implementation stages, not separate products. All modules must be integrated into the same application.
+
+### Important development rules
+
+- Use reusable components.
+- Keep code modular.
+- Avoid duplicated business logic.
+- Use strong TypeScript types.
+- Validate inputs.
+- Use database transactions for critical financial operations.
+- Use server-side authorization.
+- Create migrations.
+- Document environment variables.
+- Provide helpful error handling.
+- Avoid hardcoded credentials.
+- Do not leave critical features as non-functional buttons.
+- Do not pretend that external integrations are working without credentials.
+- Provide clear configuration placeholders for external services.
+
+### Testing requirements
+
+Include tests for:
+- Registration and login.
+- Role-based access.
+- Tutor approval.
+- Course publication.
+- Payment verification.
+- Enrollment creation.
+- Subscription expiry.
+- Commission calculations.
+- Duplicate payment prevention.
+- Assessment submissions.
+- Automatic MCQ marking.
+- AI marking review.
+- Teacher grade overrides.
+- Results publication.
+- Certificate verification.
+- Unauthorized file access.
+
+Test the most important user workflows end-to-end.
+
+---
+
+# 22. INITIAL DEMONSTRATION DATA
+
+Create realistic demonstration data for development.
+
+Include:
+- One administrator.
+- Several student accounts.
+- Several approved tutors.
+- Several pending tutor applications.
+- Multiple subjects.
+- Sample courses.
+- Course modules.
+- Sample learning resources.
+- Sample live classes.
+- Sample examinations.
+- Sample results.
+- Sample ratings.
+- Sample subscriptions.
+- Sample financial records.
+
+Use fictional identities and clearly mark demonstration data.
+
+Never insert real identification documents or real payment credentials.
+
+Create a secure way to provision the initial administrator. Do not hardcode an administrator password into the application or publicly exposed seed files.
+
+---
+
+# 23. FINAL ACCEPTANCE CRITERIA
+
+The project is not complete merely because the landing page looks attractive.
+
+The application must have:
+
+1. A professional public landing page.
+2. A working authentication foundation.
+3. Secure role-based access.
+4. Tutor onboarding and administrator approval.
+5. Tutor profile and course management.
+6. A searchable tutor marketplace.
+7. Student registration and profiles.
+8. Centralized platform payment architecture.
+9. Administrator-approved tutor commission agreements.
+10. Subscription and enrollment management.
+11. Learning material management.
+12. Recorded lesson support.
+13. Live class scheduling architecture.
+14. Examination management.
+15. AI question generation architecture.
+16. Automatic MCQ marking.
+17. Supervised AI-assisted prose marking.
+18. Student progress tracking.
+19. Downloadable academic results.
+20. Certificates.
+21. Appreciation tokens.
+22. Q&A and announcements.
+23. Tutor ratings and reviews.
+24. Administrator quality control.
+25. Audit logs.
+26. Security policies.
+27. Database migrations.
+28. Meaningful error, loading and empty states.
+29. Responsive mobile and desktop interfaces.
+30. Automated tests for critical workflows.
+
+When external credentials are unavailable, implement the integration boundaries, configuration screens and safe development-mode behavior. Clearly identify which features require provider credentials before they can operate in production.
+
+Do not substitute simulated payment confirmations for real verified payments.
+
+Do not expose unimplemented features as if they were production-ready.
+
+---
+
+# FINAL INSTRUCTION
+
+Build School Portal Pro as a premium, professional, scalable educational marketplace.
+
+Prioritize a beautiful, intuitive and consistent user experience without compromising database integrity, application security or maintainability.
+
+Make sensible engineering decisions without introducing unnecessary complexity.
+
+The application should be designed so that a small development team can maintain and improve it, while supporting substantial growth in users, courses and transactions.
+
+Implement the complete integrated foundation and all requested modules in this project.
+
+At the end, provide:
+- Project architecture summary.
+- Database schema summary.
+- Implemented feature list.
+- External integrations requiring credentials.
+- Environment variable template.
+- Database migration instructions.
+- Deployment instructions.
+- Security checklist.
+- Known limitations.
+- Recommended next development priorities.
+
+Do not stop after generating a landing page. Build the complete application foundation and its connected workflows.
