@@ -25,6 +25,15 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    if (process.env.VERCEL && !process.env.SESSION_SECRET?.trim()) {
+      return NextResponse.json(
+        {
+          error:
+            'Password-based registration on Vercel requires SESSION_SECRET in Vercel Environment Variables (then Redeploy). Click "Continue with Google" below to register and sign in immediately.',
+        },
+        { status: 400 },
+      )
+    }
     const body = await req.json()
     const parsed = registerSchema.safeParse(body)
     if (!parsed.success) {

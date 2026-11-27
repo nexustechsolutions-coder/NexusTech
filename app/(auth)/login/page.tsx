@@ -11,5 +11,7 @@ export default async function LoginPage({
   searchParams: Promise<{ next?: string }>
 }) {
   const { next } = await searchParams
-  return <LoginForm adminClaimed={isAdminClaimed()} nextUrl={next} />
+  const claimed = isAdminClaimed()
+  const canClaimAdmin = !claimed && (!process.env.VERCEL || Boolean(process.env.SESSION_SECRET?.trim()))
+  return <LoginForm adminClaimed={claimed} canClaimAdmin={canClaimAdmin} nextUrl={next} />
 }

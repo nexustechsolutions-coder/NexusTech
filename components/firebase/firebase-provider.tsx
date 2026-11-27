@@ -76,7 +76,12 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     const fbUser = auth.currentUser
     if (!fbUser || !fbUser.emailVerified) return
     const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
-    const exportRes = await nativeFetch('/api/sync/export', { method: 'GET', cache: 'no-store' })
+    const idToken = await fbUser.getIdToken()
+    const exportRes = await nativeFetch('/api/sync/export', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
     if (!exportRes.ok) return
     const snapshot = (await exportRes.json()) as SyncExportPayload
     const isAdminUser =
@@ -103,7 +108,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
     const sessionData = (await sessionRes.json()) as { user: User; isAdminEmail: boolean }
 
-    const exportRes = await nativeFetch('/api/sync/export', { method: 'GET', cache: 'no-store' })
+    const exportRes = await nativeFetch('/api/sync/export', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
     const exportPayload = exportRes.ok ? ((await exportRes.json()) as SyncExportPayload) : null
 
     await ensureFirebaseUserDocs({

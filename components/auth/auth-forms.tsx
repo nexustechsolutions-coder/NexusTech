@@ -9,9 +9,11 @@ import { Button } from '@/components/ui/button'
 
 export function LoginForm({
   adminClaimed,
+  canClaimAdmin = !adminClaimed,
   nextUrl,
 }: {
   adminClaimed: boolean
+  canClaimAdmin?: boolean
   nextUrl?: string
 }) {
   const router = useRouter()
@@ -148,6 +150,23 @@ export function LoginForm({
         </div>
       )}
 
+      <Button
+        type="button"
+        size="lg"
+        className="h-10 gap-2"
+        disabled={loading}
+        onClick={handleGoogleLogin}
+      >
+        <LogIn className="size-4" aria-hidden="true" />
+        Continue with Google
+      </Button>
+
+      <div className="relative flex items-center py-0.5">
+        <div className="grow border-t" />
+        <span className="mx-3 shrink-0 text-xs text-muted-foreground">or sign in with email</span>
+        <div className="grow border-t" />
+      </div>
+
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="login-email" className="text-sm font-medium">
@@ -185,24 +204,12 @@ export function LoginForm({
           />
         </div>
 
-        <Button type="submit" size="lg" className="h-10" disabled={loading}>
-          {loading ? 'Signing in...' : 'Sign in'}
+        <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
+          {loading ? 'Signing in...' : 'Sign in with password'}
         </Button>
       </form>
 
-      <Button
-        type="button"
-        variant="outline"
-        size="lg"
-        className="h-10 gap-2"
-        disabled={loading}
-        onClick={handleGoogleLogin}
-      >
-        <LogIn className="size-4" aria-hidden="true" />
-        Continue with Google
-      </Button>
-
-      {!isClaimed && (
+      {!isClaimed && canClaimAdmin && (
         <div className="rounded-xl border bg-muted/50 p-3">
           {!showAdminClaim ? (
             <button
