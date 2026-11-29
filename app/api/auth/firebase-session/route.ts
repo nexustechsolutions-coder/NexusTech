@@ -3,8 +3,10 @@ import { z } from 'zod'
 import {
   buildFirebaseTokenCookieHeader,
   buildSessionCookieHeader,
+  getRawSessionToken,
   sanitizeUser,
   signSessionToken,
+  verifySessionToken,
 } from '@/lib/server/auth'
 import { upsertFirebaseUser } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
@@ -35,16 +37,25 @@ export async function POST(req: NextRequest) {
       // Optional body
     }
 
+    const rawExistingSession = await getRawSessionToken(req)
+    const existingSession = rawExistingSession ? verifySessionToken(rawExistingSession) : null
+    const linkFromUserId =
+      existingSession?.userId?.startsWith('usr-') && existingSession.activeRole !== 'admin'
+        ? existingSession.userId
+        : undefined
+
     const user = upsertFirebaseUser({
       uid: decoded.uid,
       email: decoded.email,
       fullName: decoded.name,
       intendedRole,
+      linkFromUserId,
     })
 
     const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
+      phone: user.phone,
       roles: user.roles,
     })
     const res = NextResponse.json({

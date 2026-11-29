@@ -1,17 +1,19 @@
 'use client'
 
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { usePathname, useRouter } from 'next/navigation'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
   FileText,
   Handshake,
   Lock,
+  LogIn,
   Megaphone,
   MessageSquare,
   Plus,
+  RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -22,6 +24,7 @@ import { useFirebase } from '@/components/firebase/firebase-provider'
 import { LiveClassroomModal, SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
 import { formatDateShort, formatDateTime, formatKes, formatKesMinor } from '@/lib/format'
+
 import type {
   Announcement,
   Assessment,
@@ -40,6 +43,47 @@ import type {
   TutorApplication,
   TutorProfile,
 } from '@/lib/types'
+
+export function TutorPortalSync() {
+  const pathname = usePathname()
+  const { authReady, firebaseUser, refreshFromFirestore } = useFirebase()
+  const lastSyncRef = useRef<{ path: string; at: number }>({ path: '', at: 0 })
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified) return
+    const now = Date.now()
+    if (lastSyncRef.current.path === pathname && now - lastSyncRef.current.at < 8000) {
+      return
+    }
+    lastSyncRef.current = { path: pathname, at: now }
+    void refreshFromFirestore().catch(() => {})
+  }, [pathname, authReady, firebaseUser, refreshFromFirestore])
+
+  return null
+}
+
+function getFriendlyGoogleLinkError(err: unknown): string | null {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : ''
+  const message = err instanceof Error ? err.message : ''
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    message.includes('popup-closed-by-user') ||
+    message.includes('cancelled-popup-request')
+  ) {
+    return null
+  }
+  if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+    return 'Your browser blocked the sign-in window. Please allow pop-ups for this site and try again.'
+  }
+  if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+    return 'Google linking is unavailable on this preview link. Open our main site to link your Google account.'
+  }
+  return 'Unable to connect Google right now. Please try again.'
+}
 
 const SUBJECTS_LIST = [
   'Mathematics',
@@ -68,7 +112,7 @@ export function TutorApplicationClient({
   defaultPhone?: string
 }) {
   const router = useRouter()
-  const { syncNowToFirestore } = useFirebase()
+  const { authReady, firebaseUser, signInWithGoogle, syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [app, setApp] = useState(initialApp)
   const [editingSubmitted, setEditingSubmitted] = useState(false)
   const [fullLegalName, setFullLegalName] = useState(initialApp?.fullLegalName || defaultFullName)
@@ -97,6 +141,8 @@ export function TutorApplicationClient({
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [checkingStatus, setCheckingStatus] = useState(false)
+  const [linkingGoogle, setLinkingGoogle] = useState(false)
 
   useEffect(() => {
     if (!initialApp) return
@@ -104,10 +150,58 @@ export function TutorApplicationClient({
     setFullLegalName((prev) => prev || initialApp.fullLegalName)
     setEmail((prev) => prev || initialApp.email)
     setPhone((prev) => prev || initialApp.phone)
+    setResidentialAddress((prev) => prev || initialApp.residentialAddress)
+    setIdNumber((prev) => prev || initialApp.idNumber)
+    setTscNumber((prev) => prev || initialApp.tscNumber || '')
+    setQualificationsSummary((prev) => prev || initialApp.qualificationsSummary)
+    setReferencesSummary((prev) => prev || initialApp.referencesSummary)
+    if (initialApp.teachingType) setTeachingType(initialApp.teachingType)
+    if (initialApp.teachesMinors) setTeachesMinors(true)
+    if (initialApp.experienceYears > 0) setExperienceYears(initialApp.experienceYears)
+    if (initialApp.subjects.length > 0) setSubjects(initialApp.subjects)
+    if (initialApp.levels.length > 0) setLevels(initialApp.levels)
     if (initialApp.status === 'approved') {
       setEditingSubmitted(false)
     }
   }, [initialApp])
+
+  async function refreshStatus() {
+    setCheckingStatus(true)
+    setErr('')
+    setMsg('')
+    try {
+      const updatedUser = await refreshFromFirestore()
+      if (updatedUser?.roles.includes('tutor')) {
+        setMsg('Your tutor account has been approved! Open your Tutor Workspace or accept your agreement below.')
+      } else {
+        setMsg('Verification status checked — your application is up to date.')
+      }
+    } catch {
+      router.refresh()
+    } finally {
+      setCheckingStatus(false)
+    }
+  }
+
+  async function handleConnectGoogle() {
+    setLinkingGoogle(true)
+    setErr('')
+    setMsg('')
+    try {
+      const { user } = await signInWithGoogle('tutor')
+      if (user.roles.includes('tutor')) {
+        window.location.assign('/tutor/dashboard')
+        return
+      }
+      setMsg('Google account connected! Your verification application will sync automatically with administrators.')
+      router.refresh()
+    } catch (error) {
+      const friendly = getFriendlyGoogleLinkError(error)
+      if (friendly) setErr(friendly)
+    } finally {
+      setLinkingGoogle(false)
+    }
+  }
 
   function toggleSubject(sub: string) {
     setSubjects((prev) => (prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]))
@@ -251,6 +345,21 @@ export function TutorApplicationClient({
         })}
       </ol>
 
+      {authReady && !firebaseUser && !isApproved && (
+        <div className="flex flex-col justify-between gap-4 rounded-xl border border-brand-royal/30 bg-primary/5 p-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-semibold">Connect Google to sync with administrators</p>
+            <p className="text-xs text-muted-foreground">
+              Link your Google account so your verification application is saved to the cloud queue and your Tutor Portal unlocks immediately once approved.
+            </p>
+          </div>
+          <Button type="button" size="sm" className="shrink-0 gap-2" disabled={linkingGoogle} onClick={handleConnectGoogle}>
+            <LogIn className="size-3.5" aria-hidden="true" />
+            {linkingGoogle ? 'Connecting...' : 'Connect Google'}
+          </Button>
+        </div>
+      )}
+
       {app && (
         <div className="rounded-xl border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -328,8 +437,9 @@ export function TutorApplicationClient({
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
-            <Button type="button" onClick={() => router.refresh()}>
-              Refresh Verification Status
+            <Button type="button" disabled={checkingStatus} onClick={refreshStatus}>
+              <RefreshCw className={`size-3.5 ${checkingStatus ? 'animate-spin' : ''}`} aria-hidden="true" />
+              {checkingStatus ? 'Checking...' : 'Refresh Verification Status'}
             </Button>
             <Button type="button" variant="outline" onClick={() => setEditingSubmitted(true)}>
               Update Submitted Details
@@ -338,30 +448,6 @@ export function TutorApplicationClient({
               Return to Student Portal
             </Link>
           </div>
-        </div>
-      )}
-      {app && (
-        <div className="rounded-xl border bg-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-xs text-muted-foreground">Verification Status</p>
-              <p className="text-lg font-bold capitalize">{app.status.replace('_', ' ')}</p>
-            </div>
-            <div className="flex flex-wrap gap-4 text-xs">
-              <span className={app.identityVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
-                Identity: {app.identityVerified ? 'Verified' : 'Pending'}
-              </span>
-              <span className={app.qualificationsVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
-                Qualifications: {app.qualificationsVerified ? 'Verified' : 'Pending'}
-              </span>
-              <span className={app.safeguardingVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
-                Safeguarding: {app.safeguardingVerified ? 'Verified' : 'Pending'}
-              </span>
-            </div>
-          </div>
-          {app.reviewerNotes && (
-            <p className="mt-3 rounded-lg bg-muted/50 p-3 text-sm">Admin notes: {app.reviewerNotes}</p>
-          )}
         </div>
       )}
 
@@ -1776,9 +1862,14 @@ export function TutorEarningsClient({
   agreements: CommissionAgreement[]
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [agreements, setAgreements] = useState(initialAgreements)
   const [msg, setMsg] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+
+  useEffect(() => {
+    setAgreements(initialAgreements)
+  }, [initialAgreements])
 
   async function acceptAgreement(agreementId: string) {
     setBusyId(agreementId)
@@ -1796,6 +1887,7 @@ export function TutorEarningsClient({
             a.id === agreementId ? data.agreement : a.status === 'active' ? { ...a, status: 'superseded' } : a,
           ),
         )
+        await syncNowToFirestore().catch(() => {})
         setMsg('Commission agreement accepted and activated!')
         router.refresh()
       } else {

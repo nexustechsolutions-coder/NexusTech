@@ -20,6 +20,7 @@ interface FirebaseContextValue {
   signInWithGoogle: (intendedRole?: 'student' | 'tutor') => Promise<{ user: User; isAdminEmail: boolean }>
   signOutFirebase: () => Promise<void>
   syncNowToFirestore: () => Promise<void>
+  refreshFromFirestore: () => Promise<User | null>
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null)
@@ -74,6 +75,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false)
   const syncedUidRef = useRef<string | null>(null)
   const lastSyncedTokenRef = useRef<string | null>(null)
+  const popupAuthInFlightRef = useRef(false)
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rawFetchRef = useRef<typeof window.fetch | null>(null)
 
@@ -184,11 +186,40 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
+  const refreshFromFirestore = useCallback(async (): Promise<User | null> => {
+    const fbUser = auth.currentUser
+    if (!fbUser || !fbUser.emailVerified) return null
+    const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
+    const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+    const idToken = await fbUser.getIdToken()
+    const scoped = await fetchUserScopedFromFirestore(fbUser.uid, isAdminEmail)
+    const hydrateRes = await nativeFetch('/api/sync/hydrate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(scoped),
+    })
+    let updatedUser: User | null = null
+    if (hydrateRes.ok) {
+      const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as { user?: User }
+      if (hydrateJson.user) updatedUser = hydrateJson.user
+    }
+    routerRef.current.refresh()
+    return updatedUser
+  }, [])
+
   const signInWithGoogle = useCallback(
     async (intendedRole?: 'student' | 'tutor') => {
-      const cred = await signInWithPopup(auth, googleProvider)
-      syncedUidRef.current = cred.user.uid
-      return await hydrateForUser(cred.user, intendedRole)
+      popupAuthInFlightRef.current = true
+      try {
+        const cred = await signInWithPopup(auth, googleProvider)
+        syncedUidRef.current = cred.user.uid
+        return await hydrateForUser(cred.user, intendedRole)
+      } finally {
+        popupAuthInFlightRef.current = false
+      }
     },
     [hydrateForUser],
   )
@@ -235,6 +266,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         return
       }
       if (!fbUser.emailVerified) return
+      if (popupAuthInFlightRef.current) return
       if (syncedUidRef.current !== fbUser.uid) {
         syncedUidRef.current = fbUser.uid
         try {
@@ -313,6 +345,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signOutFirebase,
         syncNowToFirestore,
+        refreshFromFirestore,
       }}
     >
       {children}

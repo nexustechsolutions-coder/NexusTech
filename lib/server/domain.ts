@@ -107,6 +107,7 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           id: payload.userId,
           email: emailLower,
           fullName: payload.fullName || emailLower.split('@')[0] || 'Nexus User',
+          ...(payload.phone ? { phone: payload.phone } : {}),
           roles,
           activeRole: payload.activeRole,
           emailVerified: true,
@@ -117,9 +118,37 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         if (roles.includes('student') && !store.studentProfiles.some((s) => s.userId === user!.id)) {
           store.studentProfiles.push({
             userId: user.id,
-            educationLevel: 'Senior School',
-            learningInterests: ['Mathematics'],
+            educationLevel: payload.intendedRole === 'tutor' ? 'Professional' : 'Senior School',
+            learningInterests: payload.primarySubject ? [payload.primarySubject] : ['Mathematics'],
             isMinor: false,
+          })
+        }
+        if (
+          payload.intendedRole === 'tutor' &&
+          !roles.includes('tutor') &&
+          !store.tutorApplications.some((a) => a.userId === user!.id)
+        ) {
+          store.tutorApplications.push({
+            id: uuid('app'),
+            userId: user.id,
+            fullLegalName: user.fullName,
+            email: user.email,
+            phone: user.phone || '',
+            residentialAddress: '',
+            idNumber: '',
+            teachingType: payload.teachingType || 'Academic School',
+            teachesMinors: false,
+            experienceYears: 0,
+            qualificationsSummary: '',
+            referencesSummary: '',
+            subjects: payload.primarySubject?.trim() ? [payload.primarySubject.trim()] : [],
+            levels: [],
+            status: 'draft',
+            documents: [],
+            identityVerified: false,
+            qualificationsVerified: false,
+            safeguardingVerified: false,
+            createdAt: new Date().toISOString(),
           })
         }
         persistStore()
@@ -1904,6 +1933,7 @@ export function upsertFirebaseUser(params: {
   email: string
   fullName?: string
   intendedRole?: 'student' | 'tutor'
+  linkFromUserId?: string
 }): User {
   const store = getStore()
   const email = params.email.trim().toLowerCase()
@@ -1912,6 +1942,11 @@ export function upsertFirebaseUser(params: {
   let user = store.users.find(
     (u) => u.firebaseUid === params.uid || u.id === params.uid || u.email.toLowerCase() === email,
   )
+  if (!user && !isBootstrappedAdmin && params.linkFromUserId) {
+    user = store.users.find(
+      (u) => u.id === params.linkFromUserId && u.id.startsWith('usr-') && !u.roles.includes('admin'),
+    )
+  }
 
   if (user) {
     if (user.isSuspended) {
@@ -2224,7 +2259,8 @@ export function hydrateStoreFromFirestore(params: {
     )
     if ((hasVerifiedTutorProfile || hasApprovedApplication) && !params.user.roles.includes('tutor')) {
       params.user.roles = [...params.user.roles, 'tutor']
-      if (!p.userPublic || !(p.userPublic as Partial<User>).activeRole) {
+      const pubRoles = (p.userPublic as Partial<User> | undefined)?.roles
+      if (!params.user.roles.includes('admin') && (!Array.isArray(pubRoles) || !pubRoles.includes('tutor'))) {
         params.user.activeRole = 'tutor'
       }
     }

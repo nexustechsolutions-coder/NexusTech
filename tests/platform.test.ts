@@ -19,6 +19,7 @@ import {
   exportSyncPayloadForUser,
   getAuthenticatedUser,
   hasActiveEnrollment,
+  hydrateStoreFromFirestore,
   initiateEnrollmentPayment,
   refreshSubscriptionExpiries,
   registerAccount,
@@ -861,5 +862,95 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(draftApp.teachingType, 'Coding / Skills')
     assert.deepEqual(draftApp.subjects, ['Python'])
     assert.match(tutorRes.headers.get('set-cookie') || '', /nexus_session=/)
+  })
+
+  it('21. Cold-lambda tutor signup restoration, Google link migration, and lagging userPublic promotion work seamlessly', async () => {
+    resetStoreForTests()
+
+    // Step 1: Register as tutor -> get signed cookie token
+    const tutorReq = new NextRequest('http://localhost:3000/api/auth/register/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Daniel Kiprop',
+        email: 'daniel.kiprop@example.com',
+        phone: '+254799112233',
+        password: 'Password123!',
+        teachingType: 'Languages',
+        primarySubject: 'Kiswahili',
+      }),
+    })
+    const tutorRes = await registerTutorPost(tutorReq)
+    assert.equal(tutorRes.status, 201)
+    const { user: registeredUser, token } = (await tutorRes.json()) as {
+      user: { id: string }
+      token: string
+    }
+
+    // Step 2: Simulate navigating to /tutor/application on a cold serverless lambda
+    const coldStore = resetStoreForTests()
+    const restoredReq = new NextRequest('http://localhost:3000/tutor/application', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    const restoredUser = await getAuthenticatedUser(restoredReq)
+    assert.ok(restoredUser)
+    assert.equal(restoredUser.id, registeredUser.id)
+    assert.equal(restoredUser.phone, '+254799112233')
+
+    const restoredDraft = coldStore.tutorApplications.find((a) => a.userId === restoredUser.id)
+    assert.ok(restoredDraft)
+    assert.equal(restoredDraft.status, 'draft')
+    assert.equal(restoredDraft.teachingType, 'Languages')
+    assert.deepEqual(restoredDraft.subjects, ['Kiswahili'])
+    assert.equal(restoredDraft.phone, '+254799112233')
+
+    // Step 3: Linking a Google account migrates the local usr-* draft to the Firebase UID
+    const linkedUser = upsertFirebaseUser({
+      uid: 'fb-daniel-uid-77',
+      email: 'daniel.kiprop@gmail.com',
+      fullName: 'Daniel Kiprop',
+      intendedRole: 'tutor',
+      linkFromUserId: restoredUser.id,
+    })
+    assert.equal(linkedUser.id, 'fb-daniel-uid-77')
+    assert.equal(coldStore.tutorApplications.filter((a) => a.userId === 'fb-daniel-uid-77').length, 1)
+    assert.equal(coldStore.tutorApplications.find((a) => a.userId === 'fb-daniel-uid-77')?.teachingType, 'Languages')
+
+    // Step 4: Hydrating an approved tutor even when userPublic still reports ['student'] promotes activeRole to 'tutor'
+    hydrateStoreFromFirestore({
+      user: linkedUser,
+      payload: {
+        userPublic: {
+          uid: 'fb-daniel-uid-77',
+          roles: ['student'],
+          activeRole: 'student',
+          isSuspended: false,
+        },
+        tutorProfiles: [
+          {
+            userId: 'fb-daniel-uid-77',
+            slug: 'daniel-kiprop-77',
+            name: 'Daniel Kiprop',
+            title: 'Kiswahili Educator',
+            verified: true,
+            suspended: false,
+            subjects: ['Kiswahili'],
+            levels: ['Senior School'],
+          },
+        ],
+        tutorApplications: [
+          {
+            id: restoredDraft.id,
+            userId: 'fb-daniel-uid-77',
+            status: 'approved',
+            identityVerified: true,
+            qualificationsVerified: true,
+            safeguardingVerified: true,
+          },
+        ],
+      },
+    })
+    assert.ok(linkedUser.roles.includes('tutor'))
+    assert.equal(linkedUser.activeRole, 'tutor')
   })
 })

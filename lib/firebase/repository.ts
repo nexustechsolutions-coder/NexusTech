@@ -149,7 +149,11 @@ async function safeListQuery(collectionPath: string, ...constraints: QueryConstr
 
 async function safeUpsertDoc(
   pathSegments: [string, string, ...string[]],
-  buildPayload: (createdAtValue: unknown, isCreate: boolean) => Record<string, unknown>,
+  buildPayload: (
+    createdAtValue: unknown,
+    isCreate: boolean,
+    existingData?: Record<string, unknown>,
+  ) => Record<string, unknown>,
 ) {
   const fullPath = pathSegments.join('/')
   try {
@@ -158,7 +162,7 @@ async function safeUpsertDoc(
     const isCreate = !existingSnap.exists()
     const existingData = existingSnap.data()
     const createdAtValue = isCreate ? serverTimestamp() : existingData?.createdAt ?? serverTimestamp()
-    const payload = buildPayload(createdAtValue, isCreate)
+    const payload = buildPayload(createdAtValue, isCreate, existingData)
     await setDoc(ref, payload)
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, fullPath)
@@ -187,7 +191,33 @@ export async function ensureFirebaseUserDocs(params: {
     }
   }
 
-  await safeUpsertDoc(['users', uid], (createdAtVal, isCreate) => {
+  await safeUpsertDoc(['users', uid], (createdAtVal, isCreate, existingData) => {
+    if (!isCreate && existingData && !params.isAdminEmail) {
+      const existingRoles =
+        Array.isArray(existingData.roles) && existingData.roles.length > 0
+          ? (existingData.roles as User['roles'])
+          : params.user.roles
+      const existingActiveRole =
+        typeof existingData.activeRole === 'string' &&
+        existingRoles.includes(existingData.activeRole as User['activeRole'])
+          ? (existingData.activeRole as User['activeRole'])
+          : params.user.activeRole
+      const existingSuspended =
+        typeof existingData.isSuspended === 'boolean' ? existingData.isSuspended : params.user.isSuspended
+      return {
+        uid,
+        fullName: clampStr(
+          (typeof existingData.fullName === 'string' && existingData.fullName) || params.user.fullName || 'Learner',
+          120,
+          'Learner',
+        ),
+        roles: existingRoles.slice(0, 3),
+        activeRole: existingActiveRole,
+        isSuspended: existingSuspended,
+        createdAt: createdAtVal,
+        updatedAt: serverTimestamp(),
+      }
+    }
     const base = toFirestoreUserPublic({ ...params.user, id: uid }, serverTimestamp(), isCreate)
     return isCreate ? base : { ...base, createdAt: createdAtVal }
   })
@@ -469,29 +499,34 @@ export async function syncExportedSnapshotToFirestore(
     for (const u of payload.users || []) {
       const targetUid = clampId(u.firebaseUid || u.id)
       if (!targetUid || LEGACY_DEMO_ID_SET.has(targetUid) || targetUid === 'user-admin-01') continue
-      await safeUpsertDoc(['users', targetUid], (createdAtVal, isCreate) => {
-        const base = toFirestoreUserPublic({ ...(u as User), id: targetUid }, serverTimestamp(), isCreate)
+      await safeUpsertDoc(['users', targetUid], (createdAtVal, isCreate, existingData) => {
+        const preservedId = typeof existingData?.uid === 'string' && existingData.uid ? existingData.uid : targetUid
+        const base = toFirestoreUserPublic({ ...(u as User), id: preservedId }, serverTimestamp(), isCreate)
         return isCreate ? base : { ...base, createdAt: createdAtVal }
       })
     }
 
     for (const notif of (payload.notifications || []).slice(0, 30)) {
       const id = clampId(notif.id)
-      await safeUpsertDoc(['notifications', id], (createdAtVal, isCreate) => {
-        const base = toFirestoreNotificationItem(notif, serverTimestamp(), isCreate)
-        return isCreate ? base : { ...base, createdAt: createdAtVal }
-      })
+      try {
+        await safeUpsertDoc(['notifications', id], (createdAtVal, isCreate) => {
+          const base = toFirestoreNotificationItem(notif, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal notification sync warning:', err)
+      }
     }
 
     for (const log of payload.auditLogs.slice(0, 15)) {
       const id = clampId(log.id)
-      const snap = await safeGetDoc(['auditLogs', id])
-      if (!snap.exists()) {
-        try {
+      try {
+        const snap = await safeGetDoc(['auditLogs', id])
+        if (!snap.exists()) {
           await setDoc(doc(db, 'auditLogs', id), toFirestoreAuditLog(log, serverTimestamp()))
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, `auditLogs/${id}`)
         }
+      } catch (err) {
+        console.warn('Non-fatal audit log sync warning:', err)
       }
     }
   } else {

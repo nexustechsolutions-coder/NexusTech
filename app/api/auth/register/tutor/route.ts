@@ -32,7 +32,11 @@ export async function POST(req: NextRequest) {
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
+      phone: user.phone,
       roles: user.roles,
+      intendedRole: 'tutor',
+      teachingType: parsed.data.teachingType || 'Academic School',
+      primarySubject: parsed.data.primarySubject,
     })
     const res = NextResponse.json({ user: sanitizeUser(user), token }, { status: 201 })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))

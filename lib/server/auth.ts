@@ -1,10 +1,13 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import { cookies } from 'next/headers'
 import type { NextRequest } from 'next/server'
 import type { AppRole, User } from '@/lib/types'
 
 const SESSION_COOKIE = 'nexus_session'
 const FB_TOKEN_COOKIE = 'nexus_fb_token'
+const LOCAL_SECRET_FILE = path.join('/tmp', '.nexus-session-secret')
 
 declare global {
   var __nexusSessionSecret: string | undefined
@@ -14,10 +17,43 @@ declare global {
 function getSessionSecret(): string {
   const envSecret = process.env.SESSION_SECRET?.trim()
   if (envSecret && envSecret.length >= 16) return envSecret
-  if (!globalThis.__nexusSessionSecret) {
-    globalThis.__nexusSessionSecret = crypto.randomBytes(32).toString('hex')
+  if (globalThis.__nexusSessionSecret) return globalThis.__nexusSessionSecret
+
+  const deploymentSeed = [
+    process.env.VERCEL_DEPLOYMENT_ID,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_GIT_COMMIT_SHA,
+    process.env.K_REVISION,
+    process.env.ADMIN_BOOTSTRAP_PASSWORD,
+    process.env.GEMINI_API_KEY,
+  ]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join('|')
+
+  if (deploymentSeed.length > 0) {
+    globalThis.__nexusSessionSecret = crypto
+      .createHmac('sha256', 'nexus-deployment-session')
+      .update(deploymentSeed)
+      .digest('hex')
+    return globalThis.__nexusSessionSecret
   }
-  return globalThis.__nexusSessionSecret
+
+  try {
+    if (fs.existsSync(LOCAL_SECRET_FILE)) {
+      const persisted = fs.readFileSync(LOCAL_SECRET_FILE, 'utf8').trim()
+      if (persisted.length >= 32) {
+        globalThis.__nexusSessionSecret = persisted
+        return persisted
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex')
+    fs.writeFileSync(LOCAL_SECRET_FILE, generated, { mode: 0o600 })
+    globalThis.__nexusSessionSecret = generated
+    return generated
+  } catch {
+    globalThis.__nexusSessionSecret = crypto.randomBytes(32).toString('hex')
+    return globalThis.__nexusSessionSecret
+  }
 }
 
 export function hashPassword(password: string): string {
@@ -39,7 +75,11 @@ export type SessionPayload = {
   activeRole: AppRole
   email?: string
   fullName?: string
+  phone?: string
   roles?: AppRole[]
+  intendedRole?: 'student' | 'tutor'
+  teachingType?: 'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages'
+  primarySubject?: string
   exp: number
 }
 
@@ -47,14 +87,26 @@ export function signSessionToken(
   userId: string,
   activeRole: AppRole,
   ttlSeconds = 60 * 60 * 24 * 7,
-  claims?: { email?: string; fullName?: string; roles?: AppRole[] },
+  claims?: {
+    email?: string
+    fullName?: string
+    phone?: string
+    roles?: AppRole[]
+    intendedRole?: 'student' | 'tutor'
+    teachingType?: SessionPayload['teachingType']
+    primarySubject?: string
+  },
 ): string {
   const payload: SessionPayload = {
     userId,
     activeRole,
     ...(claims?.email ? { email: claims.email } : {}),
     ...(claims?.fullName ? { fullName: claims.fullName } : {}),
+    ...(claims?.phone ? { phone: claims.phone } : {}),
     ...(claims?.roles && claims.roles.length > 0 ? { roles: claims.roles } : {}),
+    ...(claims?.intendedRole ? { intendedRole: claims.intendedRole } : {}),
+    ...(claims?.teachingType ? { teachingType: claims.teachingType } : {}),
+    ...(claims?.primarySubject ? { primarySubject: claims.primarySubject } : {}),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   }
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')

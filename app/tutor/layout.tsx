@@ -1,7 +1,10 @@
 import { redirect } from 'next/navigation'
 import { DashboardShell } from '@/components/portal/dashboard-shell'
+import { TutorPortalSync } from '@/components/portal/tutor-client'
 import { getAuthenticatedUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
+
+export const dynamic = 'force-dynamic'
 
 export default async function TutorLayout({ children }: { children: React.ReactNode }) {
   const user = await getAuthenticatedUser()
@@ -22,6 +25,7 @@ export default async function TutorLayout({ children }: { children: React.ReactN
       hasTutorApplication={hasApp}
       notifications={notifications}
     >
+      <TutorPortalSync />
       {children}
     </DashboardShell>
   )

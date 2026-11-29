@@ -25,6 +25,7 @@ export async function POST(req: NextRequest) {
       const refreshedToken = signSessionToken(user.id, user.activeRole, undefined, {
         email: user.email,
         fullName: user.fullName,
+        phone: user.phone,
         roles: user.roles,
       })
       const res = NextResponse.json({ ok: true, user: sanitizeUser(user) })

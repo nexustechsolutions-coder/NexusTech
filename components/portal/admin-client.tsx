@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   FileBadge2,
   Lock,
   Percent,
+  RefreshCw,
   Send,
   ShieldCheck,
   Wallet,
@@ -42,17 +43,38 @@ export function AdminApplicationsClient({
   docTokens: Record<string, string>
 }) {
   const router = useRouter()
-  const { syncNowToFirestore } = useFirebase()
+  const { authReady, firebaseUser, syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [apps, setApps] = useState(initialApps)
   const [notesById, setNotesById] = useState<Record<string, string>>({})
   const [checks, setChecks] = useState<Record<string, { id: boolean; qual: boolean; safe: boolean }>>({})
   const [pctById, setPctById] = useState<Record<string, number>>({})
   const [viewingDoc, setViewingDoc] = useState<{ token: string; title: string } | null>(null)
   const [msg, setMsg] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const syncedOnMountRef = useRef(false)
 
   useEffect(() => {
     setApps(initialApps)
   }, [initialApps])
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified || syncedOnMountRef.current) return
+    syncedOnMountRef.current = true
+    void refreshFromFirestore().catch(() => {})
+  }, [authReady, firebaseUser, refreshFromFirestore])
+
+  async function refreshQueue() {
+    setRefreshing(true)
+    setMsg('')
+    try {
+      await refreshFromFirestore()
+      setMsg('Verification queue synced with latest applications.')
+    } catch {
+      setMsg('Could not sync latest applications right now.')
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   function getChecks(app: TutorApplication) {
     return (
@@ -94,6 +116,15 @@ export function AdminApplicationsClient({
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          {apps.length} tutor {apps.length === 1 ? 'application' : 'applications'} in queue
+        </p>
+        <Button type="button" size="sm" variant="outline" disabled={refreshing} onClick={refreshQueue}>
+          <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          {refreshing ? 'Syncing...' : 'Refresh Queue'}
+        </Button>
+      </div>
       {msg && <div role="status" className="rounded-xl border border-brand-royal/30 bg-primary/5 p-3 text-sm font-medium">{msg}</div>}
       {!apps.length && (
         <div className="rounded-2xl border bg-card p-8 text-center text-sm text-muted-foreground">

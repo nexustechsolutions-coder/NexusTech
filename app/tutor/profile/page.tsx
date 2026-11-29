@@ -3,6 +3,8 @@ import { TutorProfileEditorClient } from '@/components/portal/tutor-client'
 import { getAuthenticatedUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function TutorProfilePage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')

@@ -5,6 +5,8 @@ import { formatDateTime, formatKesMinor } from '@/lib/format'
 import { getAuthenticatedUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function TutorDashboardPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
