@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
+import { redirect } from 'next/navigation'
 import { LoginForm } from '@/components/auth/auth-forms'
-import { isAdminClaimed } from '@/lib/server/domain'
+import { getAuthenticatedUser, isAdminClaimed } from '@/lib/server/domain'
 
 export const metadata: Metadata = { title: 'Login' }
 export const dynamic = 'force-dynamic'
@@ -11,7 +12,21 @@ export default async function LoginPage({
   searchParams: Promise<{ next?: string }>
 }) {
   const { next } = await searchParams
-  const claimed = isAdminClaimed()
-  const canClaimAdmin = !claimed && (!process.env.VERCEL || Boolean(process.env.SESSION_SECRET?.trim()))
-  return <LoginForm adminClaimed={claimed} canClaimAdmin={canClaimAdmin} nextUrl={next} />
+  const user = await getAuthenticatedUser()
+  if (user) {
+    const safeNext =
+      next &&
+      next.startsWith('/') &&
+      !next.startsWith('//') &&
+      (!next.startsWith('/admin') || user.roles.includes('admin')) &&
+      (!next.startsWith('/tutor') || user.roles.includes('tutor') || user.roles.includes('admin'))
+        ? next
+        : null
+    if (safeNext) redirect(safeNext)
+    if (user.activeRole === 'admin' && user.roles.includes('admin')) redirect('/admin/dashboard')
+    if (user.activeRole === 'tutor' && user.roles.includes('tutor')) redirect('/tutor/dashboard')
+    redirect('/student/dashboard')
+  }
+
+  return <LoginForm adminClaimed={isAdminClaimed()} nextUrl={next} />
 }

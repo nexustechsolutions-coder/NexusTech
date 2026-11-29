@@ -95,7 +95,35 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
     const payload = verifySessionToken(token)
     if (payload) {
       const store = getStore()
-      const user = store.users.find((u) => u.id === payload.userId)
+      let user = store.users.find((u) => u.id === payload.userId)
+      if (!user && payload.email) {
+        const emailLower = payload.email.trim().toLowerCase()
+        const isBootstrappedAdmin = emailLower === 'nexustech8601@gmail.com'
+        const roles: AppRole[] =
+          payload.roles && payload.roles.length > 0
+            ? payload.roles
+            : [isBootstrappedAdmin ? 'admin' : payload.activeRole]
+        user = {
+          id: payload.userId,
+          email: emailLower,
+          fullName: payload.fullName || emailLower.split('@')[0] || 'Nexus User',
+          roles,
+          activeRole: payload.activeRole,
+          emailVerified: true,
+          isSuspended: false,
+          createdAt: new Date().toISOString(),
+        }
+        store.users.push(user)
+        if (roles.includes('student') && !store.studentProfiles.some((s) => s.userId === user!.id)) {
+          store.studentProfiles.push({
+            userId: user.id,
+            educationLevel: 'Senior School',
+            learningInterests: ['Mathematics'],
+            isMinor: false,
+          })
+        }
+        persistStore()
+      }
       if (user && !user.isSuspended) return user
     }
   }

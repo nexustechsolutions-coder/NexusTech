@@ -3,23 +3,67 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { AlertCircle, CheckCircle2, KeyRound, LogIn, Shield } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, Shield } from 'lucide-react'
 import { useFirebase } from '@/components/firebase/firebase-provider'
 import { Button } from '@/components/ui/button'
 
+function getFriendlyGoogleAuthMessage(err: unknown): string | null {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : ''
+  const message = err instanceof Error ? err.message : ''
+
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    message.includes('popup-closed-by-user') ||
+    message.includes('cancelled-popup-request')
+  ) {
+    return null
+  }
+  if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+    return 'Your browser blocked the sign-in window. Please allow pop-ups for this site and try again.'
+  }
+  if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+    if (typeof window !== 'undefined') {
+      console.warn('[Auth] Domain is not in Firebase Authorized Domains:', window.location.hostname)
+    }
+    return 'Google sign-in is unavailable on this preview link. Please sign in with your email and password below, or open our main site.'
+  }
+  if (code === 'auth/network-request-failed' || message.includes('network-request-failed')) {
+    return 'Unable to reach the sign-in service. Check your internet connection and try again.'
+  }
+  console.error('[Auth] Google sign-in error:', err)
+  return 'Unable to complete Google sign-in right now. Please try again or use your email and password.'
+}
+
+function resolvePostAuthDestination(role: string, nextUrl?: string): string {
+  if (
+    nextUrl &&
+    nextUrl.startsWith('/') &&
+    !nextUrl.startsWith('//') &&
+    (!nextUrl.startsWith('/admin') || role === 'admin') &&
+    (!nextUrl.startsWith('/tutor') || role === 'tutor' || role === 'admin')
+  ) {
+    return nextUrl
+  }
+  if (role === 'admin') return '/admin/dashboard'
+  if (role === 'tutor') return '/tutor/dashboard'
+  return '/student/dashboard'
+}
+
 export function LoginForm({
   adminClaimed,
-  canClaimAdmin = !adminClaimed,
   nextUrl,
 }: {
   adminClaimed: boolean
-  canClaimAdmin?: boolean
   nextUrl?: string
 }) {
-  const router = useRouter()
   const { signInWithGoogle } = useFirebase()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -28,29 +72,8 @@ export function LoginForm({
   const [claimPassword, setClaimPassword] = useState('')
   const [claimLoading, setClaimLoading] = useState(false)
 
-  function formatGoogleAuthError(err: unknown, fallback: string): string {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code)
-        : ''
-    const message = err instanceof Error ? err.message : fallback
-    if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain'
-      return `Google sign-in is blocked because "${host}" is not yet in Firebase Authorized Domains. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains, then try again.`
-    }
-    return message || fallback
-  }
-
-  function routeAfterAuth(role: string) {
-    if (nextUrl && nextUrl.startsWith('/')) {
-      router.push(nextUrl)
-      router.refresh()
-      return
-    }
-    if (role === 'admin') router.push('/admin/dashboard')
-    else if (role === 'tutor') router.push('/tutor/dashboard')
-    else router.push('/student/dashboard')
-    router.refresh()
+  function navigateAfterAuth(role: string) {
+    window.location.assign(resolvePostAuthDestination(role, nextUrl))
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -63,23 +86,15 @@ export function LoginForm({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(data.error || 'Sign in failed.')
+        setError(data.error || 'Invalid email or password.')
+        setLoading(false)
         return
       }
-      const verifyRes = await fetch('/api/auth/login', { cache: 'no-store' })
-      const verifyData = await verifyRes.json().catch(() => ({}))
-      if (!verifyData?.user) {
-        setError(
-          'Credentials matched, but your session cookie could not be verified across server instances. Set SESSION_SECRET in your Vercel Environment Variables, or sign in with Google.',
-        )
-        return
-      }
-      routeAfterAuth(data.user.activeRole)
+      navigateAfterAuth(data.user?.activeRole || 'student')
     } catch {
-      setError('Network error while signing in.')
-    } finally {
+      setError('Unable to sign in right now. Please check your connection and try again.')
       setLoading(false)
     }
   }
@@ -89,10 +104,10 @@ export function LoginForm({
     setLoading(true)
     try {
       const { user } = await signInWithGoogle()
-      routeAfterAuth(user.activeRole)
+      navigateAfterAuth(user.activeRole)
     } catch (err) {
-      setError(formatGoogleAuthError(err, 'Google sign in failed.'))
-    } finally {
+      const friendly = getFriendlyGoogleAuthMessage(err)
+      if (friendly) setError(friendly)
       setLoading(false)
     }
   }
@@ -107,31 +122,22 @@ export function LoginForm({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: claimPassword }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         if (typeof data.error === 'string' && data.error.toLowerCase().includes('already been claimed')) {
           setIsClaimed(true)
           setShowAdminClaim(false)
           setEmail('nexustech8601@gmail.com')
         }
-        setError(data.error || 'Unable to claim administrator account.')
+        setError(data.error || 'Unable to set administrator password.')
+        setClaimLoading(false)
         return
       }
       setIsClaimed(true)
       setShowAdminClaim(false)
-      setEmail('nexustech8601@gmail.com')
-      const verifyRes = await fetch('/api/auth/login', { cache: 'no-store' })
-      const verifyData = await verifyRes.json().catch(() => ({}))
-      if (!verifyData?.user) {
-        setError(
-          'Admin password was saved, but the session cookie could not be verified across server instances. Set SESSION_SECRET and ADMIN_BOOTSTRAP_PASSWORD in Vercel Environment Variables, or sign in with Google (nexustech8601@gmail.com).',
-        )
-        return
-      }
-      routeAfterAuth('admin')
+      navigateAfterAuth('admin')
     } catch {
-      setError('Network error.')
-    } finally {
+      setError('Unable to reach the server. Please try again.')
       setClaimLoading(false)
     }
   }
@@ -193,15 +199,25 @@ export function LoginForm({
               Forgot password?
             </Link>
           </div>
-          <input
-            id="login-password"
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-          />
+          <div className="relative">
+            <input
+              id="login-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="h-10 w-full rounded-lg border border-input bg-background px-3 pr-10 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
+            >
+              {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+            </button>
+          </div>
         </div>
 
         <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
@@ -209,7 +225,7 @@ export function LoginForm({
         </Button>
       </form>
 
-      {!isClaimed && canClaimAdmin && (
+      {!isClaimed && (
         <div className="rounded-xl border bg-muted/50 p-3">
           {!showAdminClaim ? (
             <button
@@ -261,12 +277,12 @@ export function LoginForm({
 }
 
 export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'student' | 'tutor' }) {
-  const router = useRouter()
   const { signInWithGoogle } = useFirebase()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [intendedRole, setIntendedRole] = useState<'student' | 'tutor'>(defaultRole)
   const [educationLevel, setEducationLevel] = useState('Senior School')
   const [isMinor, setIsMinor] = useState(false)
@@ -283,25 +299,16 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
     setLoading(true)
     try {
       const { user } = await signInWithGoogle(intendedRole)
-      if (user.activeRole === 'admin') router.push('/admin/dashboard')
-      else if (user.activeRole === 'tutor') router.push('/tutor/dashboard')
-      else router.push(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
-      router.refresh()
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : ''
-      const message = err instanceof Error ? err.message : 'Google sign up failed.'
-      if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain'
-        setError(
-          `Google sign-in is blocked because "${host}" is not yet in Firebase Authorized Domains. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains, then try again.`,
-        )
+      if (user.activeRole === 'admin') {
+        window.location.assign('/admin/dashboard')
+      } else if (user.activeRole === 'tutor') {
+        window.location.assign('/tutor/dashboard')
       } else {
-        setError(message)
+        window.location.assign(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
       }
-    } finally {
+    } catch (err) {
+      const friendly = getFriendlyGoogleAuthMessage(err)
+      if (friendly) setError(friendly)
       setLoading(false)
     }
   }
@@ -329,16 +336,15 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
           guardianConsent,
         }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setError(data.error || 'Unable to create account.')
+        setLoading(false)
         return
       }
-      router.push(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
-      router.refresh()
+      window.location.assign(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
     } catch {
-      setError('Network error during registration.')
-    } finally {
+      setError('Unable to create account right now. Please try again.')
       setLoading(false)
     }
   }
@@ -507,16 +513,26 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="reg-password" className="text-sm font-medium">Password (8+ characters)</label>
-          <input
-            id="reg-password"
-            type="password"
-            required
-            minLength={8}
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-          />
+          <div className="relative">
+            <input
+              id="reg-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="h-10 w-full rounded-lg border border-input bg-background px-3 pr-10 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
+            >
+              {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+            </button>
+          </div>
         </div>
 
         <Button type="submit" size="lg" className="h-10" disabled={loading}>

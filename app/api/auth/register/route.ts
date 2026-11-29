@@ -25,15 +25,6 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    if (process.env.VERCEL && !process.env.SESSION_SECRET?.trim()) {
-      return NextResponse.json(
-        {
-          error:
-            'Password-based registration on Vercel requires SESSION_SECRET in Vercel Environment Variables (then Redeploy). Click "Continue with Google" below to register and sign in immediately.',
-        },
-        { status: 400 },
-      )
-    }
     const body = await req.json()
     const parsed = registerSchema.safeParse(body)
     if (!parsed.success) {
@@ -44,13 +35,17 @@ export async function POST(req: NextRequest) {
     }
 
     const user = registerAccount(parsed.data)
-    const token = signSessionToken(user.id, user.activeRole)
+    const token = signSessionToken(user.id, user.activeRole, undefined, {
+      email: user.email,
+      fullName: user.fullName,
+      roles: user.roles,
+    })
     const res = NextResponse.json({ user: sanitizeUser(user), token }, { status: 201 })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))
     return res
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Registration failed.' },
+      { error: err instanceof Error ? err.message : 'Unable to create account.' },
       { status: 400 },
     )
   }

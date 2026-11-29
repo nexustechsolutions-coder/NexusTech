@@ -37,13 +37,24 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 export type SessionPayload = {
   userId: string
   activeRole: AppRole
+  email?: string
+  fullName?: string
+  roles?: AppRole[]
   exp: number
 }
 
-export function signSessionToken(userId: string, activeRole: AppRole, ttlSeconds = 60 * 60 * 24 * 7): string {
+export function signSessionToken(
+  userId: string,
+  activeRole: AppRole,
+  ttlSeconds = 60 * 60 * 24 * 7,
+  claims?: { email?: string; fullName?: string; roles?: AppRole[] },
+): string {
   const payload: SessionPayload = {
     userId,
     activeRole,
+    ...(claims?.email ? { email: claims.email } : {}),
+    ...(claims?.fullName ? { fullName: claims.fullName } : {}),
+    ...(claims?.roles && claims.roles.length > 0 ? { roles: claims.roles } : {}),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   }
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')

@@ -13,28 +13,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Too many requests.' }, { status: 429 })
   }
   try {
-    if (process.env.VERCEL && !process.env.SESSION_SECRET?.trim()) {
-      return NextResponse.json(
-        {
-          error:
-            'Password-based login on Vercel requires SESSION_SECRET in Vercel Project Settings -> Environment Variables (followed by a Redeploy). You can sign in right now using "Continue with Google".',
-        },
-        { status: 400 },
-      )
-    }
     const body = await req.json()
     const parsed = schema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json({ error: 'Password must be at least 8 characters.' }, { status: 400 })
     }
     const admin = claimInitialAdmin(parsed.data.password)
-    const token = signSessionToken(admin.id, 'admin')
+    const token = signSessionToken(admin.id, 'admin', undefined, {
+      email: admin.email,
+      fullName: admin.fullName,
+      roles: admin.roles,
+    })
     const res = NextResponse.json({ user: sanitizeUser(admin), token }, { status: 201 })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))
     return res
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unable to claim admin account.' },
+      { error: err instanceof Error ? err.message : 'Unable to claim administrator account.' },
       { status: 400 },
     )
   }

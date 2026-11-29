@@ -42,7 +42,11 @@ export async function POST(req: NextRequest) {
       intendedRole,
     })
 
-    const sessionToken = signSessionToken(user.id, user.activeRole)
+    const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
+      email: user.email,
+      fullName: user.fullName,
+      roles: user.roles,
+    })
     const res = NextResponse.json({
       user: sanitizeUser(user),
       isAdminEmail: decoded.email === 'nexustech8601@gmail.com',

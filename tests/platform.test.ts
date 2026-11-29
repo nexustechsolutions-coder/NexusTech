@@ -12,6 +12,7 @@ import {
   claimInitialAdmin,
   createAssessment,
   createCourse,
+  getAuthenticatedUser,
   hasActiveEnrollment,
   initiateEnrollmentPayment,
   refreshSubscriptionExpiries,
@@ -620,5 +621,22 @@ describe('Nexus E-Learning Critical Workflows', () => {
 
     const published = reviewCourseStatus({ courseId: course.id, admin, status: 'published' })
     assert.equal(published.status, 'published')
+  })
+
+  it('17. Stateless session token restores user cleanly on a fresh cold store', async () => {
+    const token = signSessionToken('usr-stateless-01', 'student', 3600, {
+      email: 'stateless.student@example.com',
+      fullName: 'Stateless Student',
+      roles: ['student'],
+    })
+    resetStoreForTests()
+    const req = new NextRequest('http://localhost:3000/api/auth/login', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    const restored = await getAuthenticatedUser(req)
+    assert.ok(restored)
+    assert.equal(restored.id, 'usr-stateless-01')
+    assert.equal(restored.email, 'stateless.student@example.com')
+    assert.equal(restored.activeRole, 'student')
   })
 })
