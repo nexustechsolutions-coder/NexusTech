@@ -9,6 +9,21 @@ export default async function TutorCoursesPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  const tutor = store.tutorProfiles.find((t) => t.userId === user.id)
+  if (!tutor || !tutor.verified) {
+    return (
+      <div className="flex flex-col gap-4 rounded-2xl border bg-card p-8">
+        <h1 className="text-2xl font-bold">Complete Tutor Verification First</h1>
+        <p className="text-sm text-muted-foreground">
+          You must submit your tutor verification application and receive administrator approval before creating or publishing courses.
+        </p>
+        <Link href="/tutor/application" className="self-start rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+          Open Verification Application
+        </Link>
+      </div>
+    )
+  }
+
   const courses = store.courses.filter((c) => c.tutorId === user.id)
 
   return (

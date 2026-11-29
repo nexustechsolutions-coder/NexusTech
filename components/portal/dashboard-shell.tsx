@@ -159,9 +159,25 @@ export function DashboardShell({
   const [notifications, setNotifications] = useState(initialNotifications)
   const [switchingRole, setSwitchingRole] = useState(false)
 
-  const navItems = role === 'admin' ? ADMIN_NAV : role === 'tutor' ? TUTOR_NAV : STUDENT_NAV
+  const isUnverifiedTutorApplicant = role === 'tutor' && !userRoles.includes('tutor')
+  const navItems =
+    role === 'admin'
+      ? ADMIN_NAV
+      : isUnverifiedTutorApplicant
+        ? TUTOR_NAV.filter((item) =>
+            ['/tutor/application', '/tutor/dashboard', '/tutor/messages', '/tutor/settings'].includes(item.href),
+          )
+        : role === 'tutor'
+          ? TUTOR_NAV
+          : STUDENT_NAV
   const roleLabel =
-    role === 'admin' ? 'Administrator Console' : role === 'tutor' ? 'Tutor Portal' : 'Student Portal'
+    role === 'admin'
+      ? 'Administrator Console'
+      : isUnverifiedTutorApplicant
+        ? 'Tutor Onboarding'
+        : role === 'tutor'
+          ? 'Tutor Portal'
+          : 'Student Portal'
   const unreadCount = notifications.filter((n) => !n.readAt).length
 
   async function markAllRead() {

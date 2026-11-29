@@ -4,6 +4,8 @@ import { getAuthenticatedUser } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function AdminTutorApplicationsPage() {
   const user = await getAuthenticatedUser()
   if (!user || !user.roles.includes('admin')) redirect('/login')

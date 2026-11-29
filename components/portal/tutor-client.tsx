@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -59,18 +59,21 @@ export function TutorApplicationClient({
   docTokens,
   defaultFullName = '',
   defaultEmail = '',
+  defaultPhone = '',
 }: {
   application?: TutorApplication
   docTokens: Record<string, string>
   defaultFullName?: string
   defaultEmail?: string
+  defaultPhone?: string
 }) {
   const router = useRouter()
   const { syncNowToFirestore } = useFirebase()
   const [app, setApp] = useState(initialApp)
+  const [editingSubmitted, setEditingSubmitted] = useState(false)
   const [fullLegalName, setFullLegalName] = useState(initialApp?.fullLegalName || defaultFullName)
   const [email, setEmail] = useState(initialApp?.email || defaultEmail)
-  const [phone, setPhone] = useState(initialApp?.phone || '')
+  const [phone, setPhone] = useState(initialApp?.phone || defaultPhone)
   const [residentialAddress, setResidentialAddress] = useState(initialApp?.residentialAddress || '')
   const [idNumber, setIdNumber] = useState(initialApp?.idNumber || '')
   const [teachingType, setTeachingType] = useState<TutorApplication['teachingType']>(
@@ -95,11 +98,33 @@ export function TutorApplicationClient({
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
+  useEffect(() => {
+    if (!initialApp) return
+    setApp(initialApp)
+    setFullLegalName((prev) => prev || initialApp.fullLegalName)
+    setEmail((prev) => prev || initialApp.email)
+    setPhone((prev) => prev || initialApp.phone)
+    if (initialApp.status === 'approved') {
+      setEditingSubmitted(false)
+    }
+  }, [initialApp])
+
   function toggleSubject(sub: string) {
     setSubjects((prev) => (prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]))
   }
   function toggleLevel(lv: EducationLevel) {
     setLevels((prev) => (prev.includes(lv) ? prev.filter((l) => l !== lv) : [...prev, lv]))
+  }
+
+  function handleFileSelection(files: FileList | null) {
+    if (!files || files.length === 0) return
+    const nextDocs = Array.from(files).map((file) => ({
+      kind: docKind,
+      fileName: file.name,
+      mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+      sizeBytes: Math.max(1024, Math.min(15_000_000, file.size || 245000)),
+    }))
+    setQueuedDocs((prev) => [...prev, ...nextDocs])
   }
 
   function queueDocument() {
@@ -120,6 +145,17 @@ export function TutorApplicationClient({
     setErr('')
     setMsg('')
     setBusy(true)
+    const pendingDocs = docFileName.trim()
+      ? [
+          ...queuedDocs,
+          {
+            kind: docKind,
+            fileName: docFileName.trim(),
+            mimeType: docFileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
+            sizeBytes: 245000,
+          },
+        ]
+      : queuedDocs
     try {
       const res = await fetch('/api/tutor/application', {
         method: 'POST',
@@ -139,7 +175,7 @@ export function TutorApplicationClient({
           subjects,
           levels,
           submitNow,
-          newDocuments: queuedDocs,
+          newDocuments: pendingDocs,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -149,8 +185,14 @@ export function TutorApplicationClient({
       }
       setApp(data.application)
       setQueuedDocs([])
+      setDocFileName('')
+      setEditingSubmitted(false)
       await syncNowToFirestore().catch(() => {})
-      setMsg(submitNow ? 'Verification application submitted for administrator review.' : 'Draft saved.')
+      setMsg(
+        submitNow
+          ? 'Application submitted! Administrators can now review and approve your tutor profile.'
+          : 'Draft saved.',
+      )
       router.refresh()
     } catch {
       setErr('Unable to save your application right now. Please try again.')
@@ -159,10 +201,145 @@ export function TutorApplicationClient({
     }
   }
 
-  const isApproved = app?.status === 'approved'
+  const status = app?.status || 'draft'
+  const isApproved = status === 'approved'
+  const isPendingReview = status === 'submitted' || status === 'under_review'
+  const showForm = !isApproved && (!isPendingReview || editingSubmitted)
+
+  const currentStep = isApproved ? 4 : isPendingReview ? 3 : 2
+  const steps = [
+    { num: 1, title: 'Account Created', desc: 'Educator login ready' },
+    { num: 2, title: 'Verification Details', desc: 'ID, qualifications & docs' },
+    { num: 3, title: 'Admin Review', desc: 'Approval & commission rate' },
+    { num: 4, title: 'Teach & Earn', desc: 'Accept agreement & publish' },
+  ]
 
   return (
     <div className="flex flex-col gap-6">
+      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Tutor onboarding steps">
+        {steps.map((s) => {
+          const done = s.num < currentStep || (isApproved && s.num === 4)
+          const active = s.num === currentStep && !isApproved
+          return (
+            <li
+              key={s.num}
+              className={`flex items-start gap-3 rounded-xl border p-4 ${
+                done
+                  ? 'border-success/40 bg-success/5'
+                  : active
+                    ? 'border-primary/50 bg-primary/5'
+                    : 'bg-card'
+              }`}
+            >
+              <span
+                className={`flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                  done
+                    ? 'bg-success text-white'
+                    : active
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-muted text-muted-foreground'
+                }`}
+              >
+                {s.num}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold">{s.title}</p>
+                <p className="text-xs text-muted-foreground">{s.desc}</p>
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+
+      {app && (
+        <div className="rounded-xl border bg-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-xs text-muted-foreground">Verification Status</p>
+              <p className="text-lg font-bold capitalize">{app.status.replace('_', ' ')}</p>
+            </div>
+            <div className="flex flex-wrap gap-4 text-xs">
+              <span className={app.identityVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
+                Identity: {app.identityVerified ? 'Verified' : 'Pending'}
+              </span>
+              <span className={app.qualificationsVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
+                Qualifications: {app.qualificationsVerified ? 'Verified' : 'Pending'}
+              </span>
+              <span className={app.safeguardingVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
+                Safeguarding: {app.safeguardingVerified ? 'Verified' : 'Pending'}
+              </span>
+            </div>
+          </div>
+          {app.reviewerNotes && (
+            <p className="mt-3 rounded-lg bg-muted/50 p-3 text-sm">Admin notes: {app.reviewerNotes}</p>
+          )}
+        </div>
+      )}
+
+      {isApproved && (
+        <div className="flex flex-col gap-4 rounded-2xl border border-success/40 bg-success/10 p-6">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="mt-0.5 size-6 shrink-0 text-success" aria-hidden="true" />
+            <div>
+              <h2 className="text-lg font-bold">Your Tutor Account Is Approved!</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Next step: review and accept your revenue-sharing commission agreement, then open your Tutor Workspace to create and publish courses.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Link href="/tutor/earnings" className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+              Review & Accept Agreement
+            </Link>
+            <Link href="/tutor/dashboard" className="rounded-lg border bg-card px-4 py-2 text-sm font-medium hover:bg-muted">
+              Open Tutor Workspace
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {isPendingReview && !editingSubmitted && (
+        <div className="flex flex-col gap-4 rounded-2xl border border-primary/30 bg-primary/5 p-6">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-primary" aria-hidden="true" />
+            <div>
+              <h2 className="text-lg font-bold">Application Submitted — Awaiting Administrator Review</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Your verification credentials are now in the platform Admin Queue. An administrator will verify your identity, qualifications, and safeguarding details, approve your Tutor Portal access, and send your revenue-sharing agreement.
+              </p>
+            </div>
+          </div>
+          <div className="grid gap-3 rounded-xl border bg-card p-4 text-sm sm:grid-cols-2">
+            <div>
+              <p className="text-xs text-muted-foreground">Legal Name</p>
+              <p className="font-medium">{app?.fullLegalName}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Teaching Category</p>
+              <p className="font-medium">{app?.teachingType}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Subjects</p>
+              <p className="font-medium">{app?.subjects.join(', ') || '—'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Uploaded Documents</p>
+              <p className="font-medium">{app?.documents.length || 0} file(s) attached</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Button type="button" onClick={() => router.refresh()}>
+              Refresh Verification Status
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setEditingSubmitted(true)}>
+              Update Submitted Details
+            </Button>
+            <Link href="/student/dashboard" className="inline-flex items-center rounded-lg border bg-card px-4 py-2 text-sm font-medium hover:bg-muted">
+              Return to Student Portal
+            </Link>
+          </div>
+        </div>
+      )}
       {app && (
         <div className="rounded-xl border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -201,7 +378,7 @@ export function TutorApplicationClient({
         </div>
       )}
 
-      {!isApproved && (
+      {showForm && (
         <div className="flex flex-col gap-5 rounded-2xl border bg-card p-6">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
@@ -293,7 +470,10 @@ export function TutorApplicationClient({
 
           <div className="rounded-xl border bg-muted/30 p-4">
             <p className="text-sm font-semibold">Private Verification Documents (Never publicly visible)</p>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <p className="mt-1 text-xs text-muted-foreground">
+              Select the document type and choose a file from your device (or enter the filename).
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <select
                 value={docKind}
                 onChange={(e) => setDocKind(e.target.value as TutorApplication['documents'][number]['kind'])}
@@ -308,19 +488,31 @@ export function TutorApplicationClient({
                 <option value="good_conduct">Certificate of Good Conduct</option>
               </select>
               <input
+                type="file"
+                multiple
+                accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                onChange={(e) => {
+                  handleFileSelection(e.target.files)
+                  e.target.value = ''
+                }}
+                className="h-9 flex-1 rounded-lg border border-input bg-background px-2 py-1 text-xs file:mr-2 file:rounded file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-primary"
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <input
                 value={docFileName}
                 onChange={(e) => setDocFileName(e.target.value)}
-                placeholder="Document filename (e.g. national-id.pdf)"
+                placeholder="Or enter document filename (e.g. national-id.pdf)"
                 className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
               />
               <Button type="button" variant="outline" size="sm" onClick={queueDocument}>
-                Attach File
+                Attach Filename
               </Button>
             </div>
             {queuedDocs.length > 0 && (
               <ul className="mt-3 flex flex-col gap-1 text-xs text-brand-royal">
                 {queuedDocs.map((d, i) => (
-                  <li key={i}>Ready to upload: {d.kind} — {d.fileName}</li>
+                  <li key={i}>Ready to attach: {d.kind.replace('_', ' ')} — {d.fileName}</li>
                 ))}
               </ul>
             )}
@@ -333,6 +525,11 @@ export function TutorApplicationClient({
             <Button type="button" disabled={busy} onClick={() => submitApplication(true)}>
               {busy ? 'Submitting...' : 'Submit for Verification'}
             </Button>
+            {editingSubmitted && (
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditingSubmitted(false)}>
+                Cancel Editing
+              </Button>
+            )}
           </div>
         </div>
       )}

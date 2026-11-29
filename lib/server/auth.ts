@@ -81,11 +81,15 @@ export function verifySessionToken(token: string): SessionPayload | null {
   }
 }
 
+function isHttpsRequest(req?: NextRequest): boolean {
+  const proto = req?.headers.get('x-forwarded-proto')
+  if (proto) return proto.split(',')[0].trim() === 'https'
+  if (req?.url) return req.url.startsWith('https://')
+  return process.env.NODE_ENV === 'production'
+}
+
 export function buildSessionCookieHeader(token: string, req?: NextRequest, clear = false): string {
-  const isHttps =
-    req?.headers.get('x-forwarded-proto') === 'https' ||
-    req?.url?.startsWith('https://') ||
-    process.env.NODE_ENV === 'production'
+  const isHttps = isHttpsRequest(req)
   const maxAge = clear ? 0 : 60 * 60 * 24 * 7
   const parts = [
     `${SESSION_COOKIE}=${clear ? '' : token}`,
@@ -102,10 +106,7 @@ export function buildSessionCookieHeader(token: string, req?: NextRequest, clear
 }
 
 export function buildFirebaseTokenCookieHeader(idToken: string, req?: NextRequest, clear = false): string {
-  const isHttps =
-    req?.headers.get('x-forwarded-proto') === 'https' ||
-    req?.url?.startsWith('https://') ||
-    process.env.NODE_ENV === 'production'
+  const isHttps = isHttpsRequest(req)
   const maxAge = clear ? 0 : 60 * 60
   const parts = [
     `${FB_TOKEN_COOKIE}=${clear ? '' : idToken}`,

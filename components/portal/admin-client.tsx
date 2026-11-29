@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Wallet,
 } from 'lucide-react'
+import { useFirebase } from '@/components/firebase/firebase-provider'
 import { SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
 import { formatDateShort, formatDateTime, formatKesMinor } from '@/lib/format'
@@ -41,12 +42,17 @@ export function AdminApplicationsClient({
   docTokens: Record<string, string>
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [apps, setApps] = useState(initialApps)
   const [notesById, setNotesById] = useState<Record<string, string>>({})
   const [checks, setChecks] = useState<Record<string, { id: boolean; qual: boolean; safe: boolean }>>({})
   const [pctById, setPctById] = useState<Record<string, number>>({})
   const [viewingDoc, setViewingDoc] = useState<{ token: string; title: string } | null>(null)
   const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    setApps(initialApps)
+  }, [initialApps])
 
   function getChecks(app: TutorApplication) {
     return (
@@ -81,13 +87,19 @@ export function AdminApplicationsClient({
       return
     }
     setApps((prev) => prev.map((a) => (a.id === app.id ? data.application : a)))
-    setMsg(`Application for ${app.fullLegalName} updated to ${status}.`)
+    await syncNowToFirestore().catch(() => {})
+    setMsg(`Application for ${app.fullLegalName} updated to ${status.replace('_', ' ')}.`)
     router.refresh()
   }
 
   return (
     <div className="flex flex-col gap-5">
       {msg && <div role="status" className="rounded-xl border border-brand-royal/30 bg-primary/5 p-3 text-sm font-medium">{msg}</div>}
+      {!apps.length && (
+        <div className="rounded-2xl border bg-card p-8 text-center text-sm text-muted-foreground">
+          No tutor verification applications have been submitted yet. When a tutor registers at <span className="font-mono">/register/tutor</span> and submits their application, it will appear here for review.
+        </div>
+      )}
       {apps.map((app) => {
         const c = getChecks(app)
         return (

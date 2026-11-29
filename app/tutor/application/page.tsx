@@ -4,6 +4,8 @@ import { getAuthenticatedUser } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function TutorApplicationPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
@@ -22,7 +24,7 @@ export default async function TutorApplicationPage() {
       <div>
         <h1 className="text-2xl font-bold">Tutor Verification Application</h1>
         <p className="text-sm text-muted-foreground">
-          Identity documents, academic certificates and safeguarding records are strictly confidential and reviewed by platform administrators.
+          Complete your verification details below. Administrators review your credentials before unlocking Tutor Portal access.
         </p>
       </div>
       <TutorApplicationClient
@@ -30,6 +32,7 @@ export default async function TutorApplicationPage() {
         docTokens={docTokens}
         defaultFullName={user.fullName}
         defaultEmail={user.email}
+        defaultPhone={user.phone || ''}
       />
     </div>
   )
