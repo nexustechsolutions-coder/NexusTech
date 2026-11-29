@@ -4,12 +4,19 @@ import { NextRequest } from 'next/server'
 import { GET as getFileRoute } from '@/app/api/files/[token]/route'
 import { POST as adminPost } from '@/app/api/admin/route'
 import { POST as switchRolePost } from '@/app/api/auth/switch-role/route'
+import { POST as loginPost } from '@/app/api/auth/login/route'
 import { POST as registerStudentPost } from '@/app/api/auth/register/student/route'
 import { POST as registerTutorPost } from '@/app/api/auth/register/tutor/route'
+import { GET as exportGet } from '@/app/api/sync/export/route'
 import { POST as hydratePost } from '@/app/api/sync/hydrate/route'
 import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
 import { calculateCommission } from '@/lib/finance/commission'
-import { signSessionToken, verifySessionToken } from '@/lib/server/auth'
+import {
+  getRawSessionToken,
+  getSessionCookieToken,
+  signSessionToken,
+  verifySessionToken,
+} from '@/lib/server/auth'
 import {
   acceptCommissionAgreement,
   addCourseResource,
@@ -1038,5 +1045,114 @@ describe('Nexus E-Learning Critical Workflows', () => {
     })
     assert.ok(linkedUser.roles.includes('tutor'))
     assert.equal(linkedUser.activeRole, 'tutor')
+  })
+
+  it('22. Firebase Bearer tokens do not mask nexus_session tutor cookies and hydrate/login/Google hints preserve tutor onboarding', async () => {
+    resetStoreForTests()
+
+    // 1. Register as tutor -> get signed nexus_session cookie token
+    const tutorReq = new NextRequest('http://localhost:3000/api/auth/register/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Grace Muthoni',
+        email: 'grace.muthoni@example.com',
+        phone: '+254722889900',
+        password: 'Password123!',
+        teachingType: 'Academic School',
+        primarySubject: 'Chemistry',
+      }),
+    })
+    const tutorRes = await registerTutorPost(tutorReq)
+    assert.equal(tutorRes.status, 201)
+    const { token: sessionToken, user: createdUser } = (await tutorRes.json()) as {
+      token: string
+      user: { id: string }
+    }
+
+    // 2. Sending BOTH a Firebase-style Bearer token and a nexus_session cookie must NOT mask nexus_session
+    const maskedReq = new NextRequest('http://localhost:3000/api/sync/export', {
+      method: 'GET',
+      headers: {
+        Authorization: 'Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJmYi11aWQifQ.ZmFrZS1zaWc',
+        Cookie: `nexus_session=${sessionToken}`,
+      },
+    })
+    assert.equal(await getRawSessionToken(maskedReq), sessionToken)
+    assert.equal(await getSessionCookieToken(maskedReq), sessionToken)
+    const exportRes = await exportGet(maskedReq)
+    assert.equal(exportRes.status, 200)
+    const exportJson = (await exportRes.json()) as { tutorApplications: { teachingType: string; subjects: string[] }[] }
+    assert.equal(exportJson.tutorApplications.length, 1)
+    assert.equal(exportJson.tutorApplications[0].teachingType, 'Academic School')
+    assert.deepEqual(exportJson.tutorApplications[0].subjects, ['Chemistry'])
+
+    // 3. Hydrating and logging in both preserve intendedRole: 'tutor' in refreshed nexus_session cookies
+    const hydrateReq = new NextRequest('http://localhost:3000/api/sync/hydrate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJmYi11aWQifQ.ZmFrZS1zaWc',
+        Cookie: `nexus_session=${sessionToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+    const hydrateRes = await hydratePost(hydrateReq)
+    assert.equal(hydrateRes.status, 200)
+    const hydrateJson = (await hydrateRes.json()) as { hasTutorApplication: boolean }
+    assert.equal(hydrateJson.hasTutorApplication, true)
+    const hydratedCookie = (hydrateRes.headers.get('set-cookie') || '')
+      .split(';')[0]
+      ?.replace('nexus_session=', '')
+    const decodedHydrated = verifySessionToken(hydratedCookie || '')
+    assert.equal(decodedHydrated?.intendedRole, 'tutor')
+    assert.equal(decodedHydrated?.teachingType, 'Academic School')
+    assert.equal(decodedHydrated?.primarySubject, 'Chemistry')
+
+    const loginReq = new NextRequest('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'grace.muthoni@example.com',
+        password: 'Password123!',
+      }),
+    })
+    const loginRes = await loginPost(loginReq)
+    assert.equal(loginRes.status, 200)
+    const loginCookie = (loginRes.headers.get('set-cookie') || '')
+      .split(';')[0]
+      ?.replace('nexus_session=', '')
+    const decodedLogin = verifySessionToken(loginCookie || '')
+    assert.equal(decodedLogin?.intendedRole, 'tutor')
+    assert.equal(decodedLogin?.teachingType, 'Academic School')
+    assert.equal(decodedLogin?.primarySubject, 'Chemistry')
+
+    // Cold-store reconstruction using the re-signed login cookie still keeps her on tutor onboarding
+    const coldStore = resetStoreForTests()
+    const coldAuthReq = new NextRequest('http://localhost:3000/tutor/application', {
+      headers: { Cookie: `nexus_session=${loginCookie}` },
+    })
+    const restored = await getAuthenticatedUser(coldAuthReq)
+    assert.equal(restored?.id, createdUser.id)
+    const restoredApp = coldStore.tutorApplications.find((a) => a.userId === createdUser.id)
+    assert.ok(restoredApp)
+    assert.equal(restoredApp.subjects[0], 'Chemistry')
+
+    // 4. Direct Google tutor registration forwards form hints into the draft tutorApplication
+    const googleTutor = upsertFirebaseUser({
+      uid: 'fb-google-tutor-hints-88',
+      email: 'new.google.tutor@gmail.com',
+      fullName: 'Brian Ochieng',
+      phone: '+254700112233',
+      intendedRole: 'tutor',
+      teachingType: 'Coding / Skills',
+      primarySubject: 'Computer Science',
+    })
+    const googleDraft = coldStore.tutorApplications.find((a) => a.userId === googleTutor.id)
+    assert.ok(googleDraft)
+    assert.equal(googleDraft.fullLegalName, 'Brian Ochieng')
+    assert.equal(googleDraft.phone, '+254700112233')
+    assert.equal(googleDraft.teachingType, 'Coding / Skills')
+    assert.deepEqual(googleDraft.subjects, ['Computer Science'])
   })
 })

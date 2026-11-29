@@ -32,12 +32,20 @@ export async function POST(req: NextRequest) {
     }
     const user = authenticateUser(parsed.data.email, parsed.data.password)
     const store = getStore()
-    const hasTutorApplication = store.tutorApplications.some((a) => a.userId === user.id)
+    const tutorApp = store.tutorApplications.find((a) => a.userId === user.id)
+    const hasTutorApplication = Boolean(tutorApp)
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
-      phone: user.phone,
+      phone: user.phone || tutorApp?.phone,
       roles: user.roles,
+      ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
+        ? {
+            intendedRole: 'tutor' as const,
+            teachingType: tutorApp?.teachingType,
+            primarySubject: tutorApp?.subjects[0],
+          }
+        : {}),
     })
     const res = NextResponse.json({ user: sanitizeUser(user), hasTutorApplication, token })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))

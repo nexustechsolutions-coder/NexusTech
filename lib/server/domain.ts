@@ -165,6 +165,37 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         }
         persistStore()
       }
+      if (
+        user &&
+        payload.intendedRole === 'tutor' &&
+        !user.roles.includes('tutor') &&
+        !user.roles.includes('admin') &&
+        !store.tutorApplications.some((a) => a.userId === user!.id)
+      ) {
+        store.tutorApplications.push({
+          id: uuid('app'),
+          userId: user.id,
+          fullLegalName: user.fullName,
+          email: user.email,
+          phone: user.phone || payload.phone || '',
+          residentialAddress: '',
+          idNumber: '',
+          teachingType: payload.teachingType || 'Academic School',
+          teachesMinors: false,
+          experienceYears: 0,
+          qualificationsSummary: '',
+          referencesSummary: '',
+          subjects: payload.primarySubject?.trim() ? [payload.primarySubject.trim()] : [],
+          levels: [],
+          status: 'draft',
+          documents: [],
+          identityVerified: false,
+          qualificationsVerified: false,
+          safeguardingVerified: false,
+          createdAt: new Date().toISOString(),
+        })
+        persistStore()
+      }
       if (user && !user.roles.includes('admin') && user.roles.includes('tutor')) {
         if (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor') {
           user.roles = ['tutor']
@@ -1972,7 +2003,10 @@ export function upsertFirebaseUser(params: {
   uid: string
   email: string
   fullName?: string
+  phone?: string
   intendedRole?: 'student' | 'tutor'
+  teachingType?: TutorApplication['teachingType']
+  primarySubject?: string
   linkFromUserId?: string
 }): User {
   const store = getStore()
@@ -2092,6 +2126,7 @@ export function upsertFirebaseUser(params: {
     firebaseUid: params.uid,
     email,
     fullName: (params.fullName || email.split('@')[0] || 'Nexus Learner').trim(),
+    ...(params.phone?.trim() ? { phone: params.phone.trim() } : {}),
     roles: isBootstrappedAdmin ? ['admin'] : ['student'],
     activeRole: isBootstrappedAdmin ? 'admin' : 'student',
     emailVerified: true,
@@ -2107,15 +2142,15 @@ export function upsertFirebaseUser(params: {
         userId,
         fullLegalName: user.fullName,
         email: user.email,
-        phone: '',
+        phone: params.phone?.trim() || '',
         residentialAddress: '',
         idNumber: '',
-        teachingType: 'Academic School',
+        teachingType: params.teachingType || 'Academic School',
         teachesMinors: false,
         experienceYears: 0,
         qualificationsSummary: '',
         referencesSummary: '',
-        subjects: [],
+        subjects: params.primarySubject?.trim() ? [params.primarySubject.trim()] : [],
         levels: [],
         status: 'draft',
         documents: [],

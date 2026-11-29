@@ -507,7 +507,12 @@ export function TutorRegisterForm() {
     setError('')
     setLoading(true)
     try {
-      const { user } = await signInWithGoogle('tutor')
+      const { user } = await signInWithGoogle('tutor', {
+        fullName,
+        phone,
+        teachingType,
+        primarySubject,
+      })
       if (user.activeRole === 'admin') {
         window.location.assign('/admin/dashboard')
       } else if (user.roles.includes('tutor')) {

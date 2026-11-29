@@ -3,18 +3,25 @@ import { z } from 'zod'
 import {
   buildFirebaseTokenCookieHeader,
   buildSessionCookieHeader,
-  getRawSessionToken,
+  getSessionCookieToken,
   sanitizeUser,
   signSessionToken,
   verifySessionToken,
 } from '@/lib/server/auth'
-import { upsertFirebaseUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, upsertFirebaseUser } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
 import { getStore } from '@/lib/server/store'
+import type { TutorApplication } from '@/lib/types'
 
 const BodySchema = z
   .object({
     intendedRole: z.enum(['student', 'tutor']).optional(),
+    fullName: z.string().max(120).optional(),
+    phone: z.string().max(30).optional(),
+    teachingType: z
+      .enum(['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages'])
+      .optional(),
+    primarySubject: z.string().max(80).optional(),
   })
   .optional()
 
@@ -28,39 +35,77 @@ export async function POST(req: NextRequest) {
 
     const decoded = await verifyFirebaseIdToken(idToken)
     let intendedRole: 'student' | 'tutor' | undefined
+    let fullNameHint: string | undefined
+    let phoneHint: string | undefined
+    let teachingTypeHint: TutorApplication['teachingType'] | undefined
+    let primarySubjectHint: string | undefined
     try {
       const json = await req.json()
       const parsed = BodySchema.safeParse(json)
-      if (parsed.success && parsed.data?.intendedRole) {
+      if (parsed.success && parsed.data) {
         intendedRole = parsed.data.intendedRole
+        if (parsed.data.fullName?.trim()) fullNameHint = parsed.data.fullName.trim()
+        if (parsed.data.phone?.trim()) phoneHint = parsed.data.phone.trim()
+        if (parsed.data.teachingType) teachingTypeHint = parsed.data.teachingType
+        if (parsed.data.primarySubject?.trim()) primarySubjectHint = parsed.data.primarySubject.trim()
       }
     } catch {
       // Optional body
     }
 
-    const rawExistingSession = await getRawSessionToken(req)
-    const existingSession = rawExistingSession ? verifySessionToken(rawExistingSession) : null
-    const linkFromUserId =
+    const rawExistingCookie = await getSessionCookieToken(req)
+    const existingSession = rawExistingCookie ? verifySessionToken(rawExistingCookie) : null
+    let linkFromUserId =
       existingSession?.userId?.startsWith('usr-') && existingSession.activeRole !== 'admin'
         ? existingSession.userId
         : undefined
 
+    if (linkFromUserId) {
+      // Ensure local password account & draft tutor application exist in this runtime before linking
+      const existingUser = await getAuthenticatedUser(req)
+      const existingStore = getStore()
+      const existingHasTutor = Boolean(
+        existingUser &&
+          (existingUser.roles.includes('tutor') ||
+            existingStore.tutorApplications.some((a) => a.userId === existingUser.id) ||
+            existingStore.tutorProfiles.some((t) => t.userId === existingUser.id)),
+      )
+      if (intendedRole === 'tutor' && !existingHasTutor) {
+        linkFromUserId = undefined
+      }
+    }
+
+    if (!intendedRole && existingSession?.intendedRole === 'tutor') {
+      intendedRole = 'tutor'
+    }
+
     const user = upsertFirebaseUser({
       uid: decoded.uid,
       email: decoded.email,
-      fullName: decoded.name,
+      fullName: fullNameHint || decoded.name,
+      phone: phoneHint,
       intendedRole,
+      teachingType: teachingTypeHint,
+      primarySubject: primarySubjectHint,
       linkFromUserId,
     })
 
     const store = getStore()
-    const hasTutorApplication = store.tutorApplications.some((a) => a.userId === user.id)
+    const tutorApp = store.tutorApplications.find((a) => a.userId === user.id)
+    const hasTutorApplication = Boolean(tutorApp)
 
     const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
-      phone: user.phone,
+      phone: user.phone || tutorApp?.phone,
       roles: user.roles,
+      ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
+        ? {
+            intendedRole: 'tutor' as const,
+            teachingType: tutorApp?.teachingType,
+            primarySubject: tutorApp?.subjects[0],
+          }
+        : {}),
     })
     const res = NextResponse.json({
       user: sanitizeUser(user),

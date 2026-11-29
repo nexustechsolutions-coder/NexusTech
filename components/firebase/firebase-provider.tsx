@@ -13,7 +13,7 @@ import {
   syncExportedSnapshotToFirestore,
   type SyncExportPayload,
 } from '@/lib/firebase/repository'
-import type { User } from '@/lib/types'
+import type { TutorApplication, User } from '@/lib/types'
 
 export class AccountRoleConflictError extends Error {
   constructor(message: string) {
@@ -22,11 +22,19 @@ export class AccountRoleConflictError extends Error {
   }
 }
 
+export interface GoogleSignupHints {
+  fullName?: string
+  phone?: string
+  teachingType?: TutorApplication['teachingType']
+  primarySubject?: string
+}
+
 interface FirebaseContextValue {
   firebaseUser: FirebaseUser | null
   authReady: boolean
   signInWithGoogle: (
     intendedRole?: 'student' | 'tutor',
+    hints?: GoogleSignupHints,
   ) => Promise<{ user: User; isAdminEmail: boolean; hasTutorApplication: boolean }>
   signOutFirebase: () => Promise<void>
   syncNowToFirestore: () => Promise<void>
@@ -107,103 +115,127 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     await syncExportedSnapshotToFirestore(snapshot, fbUser.uid, isAdminUser)
   }, [])
 
-  const hydrateForUser = useCallback(async (fbUser: FirebaseUser, intendedRole?: 'student' | 'tutor') => {
-    const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
-    const idToken = await fbUser.getIdToken()
-    lastSyncedTokenRef.current = idToken
-    const sessionRes = await nativeFetch('/api/auth/firebase-session', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify(intendedRole ? { intendedRole } : {}),
-    })
-    if (!sessionRes.ok) {
-      const errData = (await sessionRes.json().catch(() => ({}))) as { error?: string }
-      throw new Error(errData.error || 'Unable to establish authenticated session.')
-    }
-    const sessionData = (await sessionRes.json()) as {
-      user: User
-      isAdminEmail: boolean
-      hasTutorApplication?: boolean
-    }
+  const hydrateForUser = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      intendedRole?: 'student' | 'tutor',
+      hints?: GoogleSignupHints,
+    ) => {
+      const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+      const idToken = await fbUser.getIdToken()
+      lastSyncedTokenRef.current = idToken
+      const sessionPayload: Record<string, unknown> = {}
+      if (intendedRole) sessionPayload.intendedRole = intendedRole
+      if (hints?.fullName?.trim()) sessionPayload.fullName = hints.fullName.trim()
+      if (hints?.phone?.trim()) sessionPayload.phone = hints.phone.trim()
+      if (hints?.teachingType) sessionPayload.teachingType = hints.teachingType
+      if (hints?.primarySubject?.trim()) sessionPayload.primarySubject = hints.primarySubject.trim()
 
-    const exportRes = await nativeFetch('/api/sync/export', {
-      method: 'GET',
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${idToken}` },
-    })
-    const exportPayload = exportRes.ok ? ((await exportRes.json()) as SyncExportPayload) : null
-
-    await ensureFirebaseUserDocs({
-      uid: fbUser.uid,
-      user: sessionData.user,
-      studentProfile: exportPayload?.studentProfile,
-      isAdminEmail: sessionData.isAdminEmail,
-    })
-
-    const scoped = await fetchUserScopedFromFirestore(fbUser.uid, sessionData.isAdminEmail)
-    if (sessionData.isAdminEmail) {
-      const publicForCleanup = await fetchPublicCatalogFromFirestore(true)
-      await purgeLegacyDemoDocsFromFirestore({
-        ...scoped,
-        tutorReviews: publicForCleanup.tutorReviews,
-        certificates: publicForCleanup.certificates,
-      })
-    }
-
-    const hasScopedDocs =
-      Boolean(scoped.userPublic) ||
-      Boolean(scoped.users && scoped.users.length > 0) ||
-      (scoped.courses && scoped.courses.length > 0) ||
-      (scoped.tutorProfiles && scoped.tutorProfiles.length > 0) ||
-      (scoped.tutorApplications && scoped.tutorApplications.length > 0) ||
-      (scoped.enrollments && scoped.enrollments.length > 0) ||
-      (scoped.payments && scoped.payments.length > 0) ||
-      (scoped.commissionAgreements && scoped.commissionAgreements.length > 0) ||
-      (scoped.tutorEarnings && scoped.tutorEarnings.length > 0) ||
-      (scoped.assessments && scoped.assessments.length > 0) ||
-      (scoped.notifications && scoped.notifications.length > 0) ||
-      (scoped.conversations && scoped.conversations.length > 0)
-
-    let hydratedUser: User | undefined
-    if (hasScopedDocs) {
-      const hydrateRes = await nativeFetch('/api/sync/hydrate', {
+      const sessionRes = await nativeFetch('/api/auth/firebase-session', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify(scoped),
+        body: JSON.stringify(sessionPayload),
       })
-      if (hydrateRes.ok) {
-        const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as { user?: User }
-        if (hydrateJson.user) hydratedUser = hydrateJson.user
+      if (!sessionRes.ok) {
+        const errData = (await sessionRes.json().catch(() => ({}))) as { error?: string }
+        throw new Error(errData.error || 'Unable to establish authenticated session.')
       }
+      const sessionData = (await sessionRes.json()) as {
+        user: User
+        isAdminEmail: boolean
+        hasTutorApplication?: boolean
+      }
+
+      const exportRes = await nativeFetch('/api/sync/export', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${idToken}` },
+      })
+      const exportPayload = exportRes.ok ? ((await exportRes.json()) as SyncExportPayload) : null
+
+      await ensureFirebaseUserDocs({
+        uid: fbUser.uid,
+        user: sessionData.user,
+        studentProfile: exportPayload?.studentProfile,
+        isAdminEmail: sessionData.isAdminEmail,
+      })
+
+      const scoped = await fetchUserScopedFromFirestore(fbUser.uid, sessionData.isAdminEmail)
+      if (sessionData.isAdminEmail) {
+        const publicForCleanup = await fetchPublicCatalogFromFirestore(true)
+        await purgeLegacyDemoDocsFromFirestore({
+          ...scoped,
+          tutorReviews: publicForCleanup.tutorReviews,
+          certificates: publicForCleanup.certificates,
+        })
+      }
+
+      // If this user has a newly created local tutor application not yet saved in Firestore,
+      // write it to Firestore right away before hydrating so Firestore stays the source of truth.
       if (
-        intendedRole === 'tutor' &&
-        (!scoped.tutorApplications || scoped.tutorApplications.length === 0) &&
         exportPayload &&
-        exportPayload.tutorApplications.length > 0
+        exportPayload.tutorApplications.length > 0 &&
+        (!scoped.tutorApplications || scoped.tutorApplications.length === 0)
       ) {
         await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
       }
-    } else if (exportPayload) {
-      // Persist initial settings/user docs when Firestore has no records yet
-      await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
-    }
 
-    return {
-      user: hydratedUser || sessionData.user,
-      isAdminEmail: sessionData.isAdminEmail,
-      hasTutorApplication: Boolean(
-        sessionData.hasTutorApplication ||
-          hydratedUser?.roles.includes('tutor') ||
-          (scoped.tutorApplications && scoped.tutorApplications.length > 0),
-      ),
-    }
-  }, [])
+      const hasScopedDocs =
+        Boolean(scoped.userPublic) ||
+        Boolean(scoped.users && scoped.users.length > 0) ||
+        (scoped.courses && scoped.courses.length > 0) ||
+        (scoped.tutorProfiles && scoped.tutorProfiles.length > 0) ||
+        (scoped.tutorApplications && scoped.tutorApplications.length > 0) ||
+        (scoped.enrollments && scoped.enrollments.length > 0) ||
+        (scoped.payments && scoped.payments.length > 0) ||
+        (scoped.commissionAgreements && scoped.commissionAgreements.length > 0) ||
+        (scoped.tutorEarnings && scoped.tutorEarnings.length > 0) ||
+        (scoped.assessments && scoped.assessments.length > 0) ||
+        (scoped.notifications && scoped.notifications.length > 0) ||
+        (scoped.conversations && scoped.conversations.length > 0)
+
+      const hydratePayload =
+        exportPayload &&
+        exportPayload.tutorApplications.length > 0 &&
+        (!scoped.tutorApplications || scoped.tutorApplications.length === 0)
+          ? { ...scoped, tutorApplications: exportPayload.tutorApplications }
+          : scoped
+
+      let hydratedUser: User | undefined
+      if (hasScopedDocs) {
+        const hydrateRes = await nativeFetch('/api/sync/hydrate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(hydratePayload),
+        })
+        if (hydrateRes.ok) {
+          const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as { user?: User }
+          if (hydrateJson.user) hydratedUser = hydrateJson.user
+        }
+      } else if (exportPayload) {
+        // Persist initial settings/user docs when Firestore has no records yet
+        await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
+      }
+
+      return {
+        user: hydratedUser || sessionData.user,
+        isAdminEmail: sessionData.isAdminEmail,
+        hasTutorApplication: Boolean(
+          sessionData.hasTutorApplication ||
+            hydratedUser?.roles.includes('tutor') ||
+            (exportPayload && exportPayload.tutorApplications.length > 0) ||
+            (scoped.tutorApplications && scoped.tutorApplications.length > 0),
+        ),
+      }
+    },
+    [],
+  )
 
   const refreshFromFirestore = useCallback(async (): Promise<User | null> => {
     const fbUser = auth.currentUser
@@ -230,7 +262,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const signInWithGoogle = useCallback(
-    async (intendedRole?: 'student' | 'tutor') => {
+    async (intendedRole?: 'student' | 'tutor', hints?: GoogleSignupHints) => {
       popupAuthInFlightRef.current = true
       try {
         const cred = await signInWithPopup(auth, googleProvider)
@@ -258,7 +290,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
         syncedUidRef.current = cred.user.uid
         try {
-          return await hydrateForUser(cred.user, intendedRole)
+          return await hydrateForUser(cred.user, intendedRole, hints)
         } catch (err) {
           syncedUidRef.current = null
           lastSyncedTokenRef.current = null

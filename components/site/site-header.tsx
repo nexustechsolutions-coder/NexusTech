@@ -21,11 +21,13 @@ const NAV = [
 export type HeaderUser = {
   fullName: string
   activeRole: 'student' | 'tutor' | 'admin'
+  hasTutorApplication?: boolean
 } | null
 
-function dashboardPath(role: 'student' | 'tutor' | 'admin') {
-  if (role === 'admin') return '/admin/dashboard'
-  if (role === 'tutor') return '/tutor/dashboard'
+function dashboardPath(user: NonNullable<HeaderUser>) {
+  if (user.activeRole === 'admin') return '/admin/dashboard'
+  if (user.activeRole === 'tutor') return '/tutor/dashboard'
+  if (user.hasTutorApplication) return '/tutor/application'
   return '/student/dashboard'
 }
 
@@ -69,14 +71,16 @@ export function SiteHeader({ currentUser = null }: { currentUser?: HeaderUser })
           {currentUser ? (
             <>
               <Link
-                href={dashboardPath(currentUser.activeRole)}
+                href={dashboardPath(currentUser)}
                 className={buttonVariants({ size: 'lg', className: 'px-4 whitespace-nowrap' })}
               >
                 {currentUser.activeRole === 'admin'
                   ? 'Admin Console'
                   : currentUser.activeRole === 'tutor'
                     ? 'Tutor Portal'
-                    : 'Student Portal'}
+                    : currentUser.hasTutorApplication
+                      ? 'Tutor Application'
+                      : 'Student Portal'}
               </Link>
               <Button variant="ghost" size="lg" onClick={handleLogout}>
                 Sign out
@@ -128,7 +132,7 @@ export function SiteHeader({ currentUser = null }: { currentUser?: HeaderUser })
           {currentUser ? (
             <div className="flex flex-col gap-2">
               <Link
-                href={dashboardPath(currentUser.activeRole)}
+                href={dashboardPath(currentUser)}
                 onClick={() => setOpen(false)}
                 className={buttonVariants({ size: 'lg' })}
               >

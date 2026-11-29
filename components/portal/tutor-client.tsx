@@ -195,7 +195,12 @@ export function TutorApplicationClient({
     setErr('')
     setMsg('')
     try {
-      const { user } = await signInWithGoogle('tutor')
+      const { user } = await signInWithGoogle('tutor', {
+        fullName: fullLegalName.trim() || undefined,
+        phone: phone.trim() || undefined,
+        teachingType,
+        primarySubject: subjects[0] || undefined,
+      })
       if (user.roles.includes('tutor')) {
         window.location.assign('/tutor/dashboard')
         return

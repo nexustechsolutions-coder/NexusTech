@@ -147,6 +147,22 @@ async function safeListQuery(collectionPath: string, ...constraints: QueryConstr
   }
 }
 
+async function safeRawListMap(collectionPath: string, ...constraints: QueryConstraint[]) {
+  try {
+    const q = constraints.length
+      ? query(collection(db, collectionPath), ...constraints)
+      : collection(db, collectionPath)
+    const snap = await getDocs(q)
+    const map = new Map<string, Record<string, unknown>>()
+    for (const d of snap.docs) {
+      map.set(d.id, d.data())
+    }
+    return map
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, collectionPath)
+  }
+}
+
 async function safeUpsertDoc(
   pathSegments: [string, string, ...string[]],
   buildPayload: (
@@ -555,40 +571,48 @@ export async function syncExportedSnapshotToFirestore(
     }
   } else {
     // Non-admin tutor can update their own profile fields if it already exists
-    for (const tp of payload.tutorProfiles.filter((t) => clampId(t.userId) === uid)) {
-      const snap = await safeGetDoc(['tutorProfiles', uid])
-      if (snap.exists()) {
-        const existingData = snap.data()
-        const base = toFirestoreTutorProfile(tp, serverTimestamp(), false)
-        try {
-          await setDoc(doc(db, 'tutorProfiles', uid), {
-            ...base,
-            verified: existingData.verified,
-            suspended: existingData.suspended,
-            rating: existingData.rating,
-            reviewCount: existingData.reviewCount,
-            createdAt: existingData.createdAt,
-          })
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, `tutorProfiles/${uid}`)
+    const ownProfilesToUpdate = payload.tutorProfiles.filter((t) => clampId(t.userId) === uid)
+    if (ownProfilesToUpdate.length > 0) {
+      const existingProfiles = await safeRawListMap('tutorProfiles', where('userId', '==', uid))
+      for (const tp of ownProfilesToUpdate) {
+        const existingData = existingProfiles.get(uid)
+        if (existingData) {
+          const base = toFirestoreTutorProfile(tp, serverTimestamp(), false)
+          try {
+            await setDoc(doc(db, 'tutorProfiles', uid), {
+              ...base,
+              verified: existingData.verified,
+              suspended: existingData.suspended,
+              rating: existingData.rating,
+              reviewCount: existingData.reviewCount,
+              createdAt: existingData.createdAt,
+            })
+          } catch (error) {
+            handleFirestoreError(error, OperationType.UPDATE, `tutorProfiles/${uid}`)
+          }
         }
       }
     }
 
     // Tutor accepting a pending commission agreement
-    for (const ag of payload.commissionAgreements.filter((a) => clampId(a.tutorId) === uid && a.status === 'active')) {
-      const id = clampId(ag.id)
-      const snap = await safeGetDoc(['commissionAgreements', id])
-      if (snap.exists() && snap.data().status === 'pending_acceptance') {
-        const existingData = snap.data()
-        try {
-          await setDoc(doc(db, 'commissionAgreements', id), {
-            ...existingData,
-            status: 'active',
-            updatedAt: serverTimestamp(),
-          })
-        } catch (error) {
-          handleFirestoreError(error, OperationType.UPDATE, `commissionAgreements/${id}`)
+    const acceptedAgreements = payload.commissionAgreements.filter(
+      (a) => clampId(a.tutorId) === uid && a.status === 'active',
+    )
+    if (acceptedAgreements.length > 0) {
+      const existingAgreements = await safeRawListMap('commissionAgreements', where('tutorId', '==', uid))
+      for (const ag of acceptedAgreements) {
+        const id = clampId(ag.id)
+        const existingData = existingAgreements.get(id)
+        if (existingData && existingData.status === 'pending_acceptance') {
+          try {
+            await setDoc(doc(db, 'commissionAgreements', id), {
+              ...existingData,
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            })
+          } catch (error) {
+            handleFirestoreError(error, OperationType.UPDATE, `commissionAgreements/${id}`)
+          }
         }
       }
     }
@@ -598,28 +622,61 @@ export async function syncExportedSnapshotToFirestore(
   const writableCourses = isAdminUser
     ? payload.courses
     : payload.courses.filter((c) => clampId(c.tutorId) === uid)
+  const existingUserCourses =
+    !isAdminUser && writableCourses.length > 0
+      ? await safeRawListMap('courses', where('tutorId', '==', uid))
+      : undefined
 
   for (const course of writableCourses) {
     const cid = clampId(course.id)
     if (!isAdminUser) {
-      const snap = await safeGetDoc(['courses', cid])
-      if (snap.exists() && !['draft', 'pending_review'].includes(String(snap.data().status))) {
+      const existingCourse = existingUserCourses?.get(cid)
+      if (existingCourse && !['draft', 'pending_review'].includes(String(existingCourse.status))) {
         continue
       }
       if (!['draft', 'pending_review'].includes(course.status)) continue
-    }
-    await safeUpsertDoc(['courses', cid], (createdAtVal, isCreate) => {
+      const isCreate = !existingCourse
+      const createdAtVal = isCreate ? serverTimestamp() : existingCourse.createdAt ?? serverTimestamp()
       const base = toFirestoreCourse(course, serverTimestamp(), isCreate)
-      return isCreate ? base : { ...base, createdAt: createdAtVal }
-    })
-
-    const resources = payload.courseResources.filter((r) => clampId(r.courseId) === cid)
-    for (const res of resources) {
-      const rid = clampId(res.id)
-      await safeUpsertDoc(['courses', cid, 'resources', rid], (createdAtVal, isCreate) => {
-        const base = toFirestoreCourseResource(res, course.tutorId, serverTimestamp(), isCreate)
+      try {
+        await setDoc(doc(db, 'courses', cid), isCreate ? base : { ...base, createdAt: createdAtVal })
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `courses/${cid}`)
+      }
+    } else {
+      await safeUpsertDoc(['courses', cid], (createdAtVal, isCreate) => {
+        const base = toFirestoreCourse(course, serverTimestamp(), isCreate)
         return isCreate ? base : { ...base, createdAt: createdAtVal }
       })
+    }
+
+    const resources = payload.courseResources.filter((r) => clampId(r.courseId) === cid)
+    if (resources.length > 0) {
+      const existingResMap = !isAdminUser
+        ? await safeRawListMap(`courses/${cid}/resources`, where('tutorId', '==', uid))
+        : undefined
+      for (const res of resources) {
+        const rid = clampId(res.id)
+        if (!isAdminUser) {
+          const existingRes = existingResMap?.get(rid)
+          const isCreate = !existingRes
+          const createdAtVal = isCreate ? serverTimestamp() : existingRes.createdAt ?? serverTimestamp()
+          const base = toFirestoreCourseResource(res, course.tutorId, serverTimestamp(), isCreate)
+          try {
+            await setDoc(
+              doc(db, 'courses', cid, 'resources', rid),
+              isCreate ? base : { ...base, createdAt: createdAtVal },
+            )
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `courses/${cid}/resources/${rid}`)
+          }
+        } else {
+          await safeUpsertDoc(['courses', cid, 'resources', rid], (createdAtVal, isCreate) => {
+            const base = toFirestoreCourseResource(res, course.tutorId, serverTimestamp(), isCreate)
+            return isCreate ? base : { ...base, createdAt: createdAtVal }
+          })
+        }
+      }
     }
   }
 
@@ -627,17 +684,24 @@ export async function syncExportedSnapshotToFirestore(
   const writableApps = isAdminUser
     ? payload.tutorApplications
     : payload.tutorApplications.filter((a) => clampId(a.userId) === uid)
+  const existingUserApps =
+    !isAdminUser && writableApps.length > 0
+      ? await safeRawListMap('tutorApplications', where('userId', '==', uid))
+      : undefined
   for (const app of writableApps) {
     const aid = clampId(app.id)
-    const snap = await safeGetDoc(['tutorApplications', aid])
+    let existingData: Record<string, unknown> | undefined
     if (!isAdminUser) {
-      if (snap.exists() && !['draft', 'info_required'].includes(String(snap.data().status))) {
+      existingData = existingUserApps?.get(aid)
+      if (existingData && !['draft', 'info_required'].includes(String(existingData.status))) {
         continue
       }
       if (!['draft', 'submitted'].includes(app.status)) continue
+    } else {
+      const snap = await safeGetDoc(['tutorApplications', aid])
+      existingData = snap.exists() ? snap.data() : undefined
     }
-    const existingData = snap.exists() ? snap.data() : undefined
-    const isCreate = !snap.exists()
+    const isCreate = !existingData
     const createdAtVal = isCreate ? serverTimestamp() : existingData?.createdAt ?? serverTimestamp()
     const base = toFirestoreTutorApplication(app, serverTimestamp(), isCreate)
     if (!isAdminUser && existingData) {
@@ -661,16 +725,25 @@ export async function syncExportedSnapshotToFirestore(
   const writablePayments = isAdminUser
     ? payload.payments
     : payload.payments.filter((p) => clampId(p.studentId) === uid && ['initiated', 'pending'].includes(p.status))
+  const existingUserPayments =
+    !isAdminUser && writablePayments.length > 0
+      ? await safeRawListMap('payments', where('studentId', '==', uid))
+      : undefined
   for (const p of writablePayments) {
     const pid = clampId(p.id)
     if (!isAdminUser) {
-      const snap = await safeGetDoc(['payments', pid])
-      if (snap.exists()) continue
+      if (existingUserPayments?.has(pid)) continue
+      try {
+        await setDoc(doc(db, 'payments', pid), toFirestorePayment(p, serverTimestamp(), true))
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `payments/${pid}`)
+      }
+    } else {
+      await safeUpsertDoc(['payments', pid], (createdAtVal, isCreate) => {
+        const base = toFirestorePayment(p, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
     }
-    await safeUpsertDoc(['payments', pid], (createdAtVal, isCreate) => {
-      const base = toFirestorePayment(p, serverTimestamp(), isCreate)
-      return isCreate ? base : { ...base, createdAt: createdAtVal }
-    })
   }
 
   // Enrollments (admin creates/updates; student updates completedLessonIds)

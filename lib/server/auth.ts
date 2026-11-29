@@ -174,11 +174,27 @@ export function buildFirebaseTokenCookieHeader(idToken: string, req?: NextReques
   return parts.join('; ')
 }
 
+export async function getSessionCookieToken(req?: NextRequest): Promise<string | null> {
+  if (req) {
+    const cookieVal = req.cookies.get(SESSION_COOKIE)?.value
+    if (cookieVal) return cookieVal
+  }
+  try {
+    const cookieStore = await cookies()
+    return cookieStore.get(SESSION_COOKIE)?.value ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function getRawSessionToken(req?: NextRequest): Promise<string | null> {
   if (req) {
     const authHeader = req.headers.get('authorization')
     if (authHeader?.startsWith('Bearer ')) {
-      return authHeader.slice(7).trim()
+      const bearer = authHeader.slice(7).trim()
+      if (verifySessionToken(bearer)) {
+        return bearer
+      }
     }
     const cookieVal = req.cookies.get(SESSION_COOKIE)?.value
     if (cookieVal) return cookieVal
