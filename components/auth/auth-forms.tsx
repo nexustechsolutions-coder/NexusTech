@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, Shield } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react'
 import { useFirebase } from '@/components/firebase/firebase-provider'
 import { Button } from '@/components/ui/button'
 
@@ -57,10 +57,8 @@ function resolvePostAuthDestination(role: string, nextUrl?: string): string {
 }
 
 export function LoginForm({
-  adminClaimed,
   nextUrl,
 }: {
-  adminClaimed: boolean
   nextUrl?: string
 }) {
   const { signInWithGoogle } = useFirebase()
@@ -69,11 +67,6 @@ export function LoginForm({
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-
-  const [showAdminClaim, setShowAdminClaim] = useState(false)
-  const [isClaimed, setIsClaimed] = useState(adminClaimed)
-  const [claimPassword, setClaimPassword] = useState('')
-  const [claimLoading, setClaimLoading] = useState(false)
 
   function navigateAfterAuth(role: string) {
     window.location.assign(resolvePostAuthDestination(role, nextUrl))
@@ -112,36 +105,6 @@ export function LoginForm({
       const friendly = getFriendlyGoogleAuthMessage(err)
       if (friendly) setError(friendly)
       setLoading(false)
-    }
-  }
-
-  async function handleClaimAdmin(e: React.FormEvent) {
-    e.preventDefault()
-    setError('')
-    setClaimLoading(true)
-    try {
-      const res = await fetch('/api/auth/claim-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: claimPassword }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        if (typeof data.error === 'string' && data.error.toLowerCase().includes('already been claimed')) {
-          setIsClaimed(true)
-          setShowAdminClaim(false)
-          setEmail('nexustech8601@gmail.com')
-        }
-        setError(data.error || 'Unable to set administrator password.')
-        setClaimLoading(false)
-        return
-      }
-      setIsClaimed(true)
-      setShowAdminClaim(false)
-      navigateAfterAuth('admin')
-    } catch {
-      setError('Unable to reach the server. Please try again.')
-      setClaimLoading(false)
     }
   }
 
@@ -227,44 +190,6 @@ export function LoginForm({
           {loading ? 'Signing in...' : 'Sign in with password'}
         </Button>
       </form>
-
-      {!isClaimed && (
-        <div className="rounded-xl border bg-muted/50 p-3">
-          {!showAdminClaim ? (
-            <button
-              type="button"
-              onClick={() => setShowAdminClaim(true)}
-              className="flex w-full items-center justify-center gap-2 text-xs font-medium text-brand-royal hover:underline"
-            >
-              <Shield className="size-3.5" aria-hidden="true" />
-              First-run setup: Claim Administrator Account
-            </button>
-          ) : (
-            <form onSubmit={handleClaimAdmin} className="flex flex-col gap-2.5">
-              <p className="text-xs text-muted-foreground">
-                Set the initial password for <span className="font-mono font-medium">nexustech8601@gmail.com</span>. This one-time setup locks immediately after claiming.
-              </p>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={claimPassword}
-                onChange={(e) => setClaimPassword(e.target.value)}
-                placeholder="Choose admin password (8+ chars)"
-                className="h-9 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              />
-              <div className="flex gap-2">
-                <Button type="submit" size="sm" className="flex-1" disabled={claimLoading}>
-                  {claimLoading ? 'Claiming...' : 'Set Admin Password'}
-                </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setShowAdminClaim(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          )}
-        </div>
-      )}
 
       <div className="flex flex-col items-center gap-1.5 text-center text-sm text-muted-foreground">
         <span>New to Nexus E-Learning?</span>

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { LoginForm } from '@/components/auth/auth-forms'
-import { getAuthenticatedUser, isAdminClaimed } from '@/lib/server/domain'
+import { getAuthenticatedUser } from '@/lib/server/domain'
 
 export const metadata: Metadata = { title: 'Login' }
 export const dynamic = 'force-dynamic'
@@ -31,5 +31,5 @@ export default async function LoginPage({
     redirect('/student/dashboard')
   }
 
-  return <LoginForm adminClaimed={isAdminClaimed()} nextUrl={next} />
+  return <LoginForm nextUrl={next} />
 }

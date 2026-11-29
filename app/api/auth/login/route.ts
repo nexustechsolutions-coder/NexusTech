@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSessionCookieHeader, checkRateLimit, sanitizeUser, signSessionToken } from '@/lib/server/auth'
-import { authenticateUser, getAuthenticatedUser, isAdminClaimed } from '@/lib/server/domain'
+import { authenticateUser, getAuthenticatedUser } from '@/lib/server/domain'
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -12,7 +12,6 @@ export async function GET(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   return NextResponse.json({
     user: user ? sanitizeUser(user) : null,
-    adminClaimed: isAdminClaimed(),
   })
 }
 

@@ -159,36 +159,6 @@ export function switchUserActiveRole(userId: string, targetRole: AppRole): User 
   return user
 }
 
-export function isAdminClaimed(): boolean {
-  const store = getStore()
-  const admin = store.users.find((u) => u.roles.includes('admin'))
-  return Boolean(admin?.passwordHash || process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim())
-}
-
-export function claimInitialAdmin(password: string): User {
-  const store = getStore()
-  if (password.length < 8) {
-    throw new Error('Administrator password must be at least 8 characters.')
-  }
-  if (isAdminClaimed()) {
-    throw new Error('Administrator account has already been claimed.')
-  }
-  const admin = store.users.find((u) => u.roles.includes('admin'))
-  if (!admin) {
-    throw new Error('Administrator account record not found.')
-  }
-  admin.passwordHash = hashPassword(password)
-  addAuditLog({
-    actorId: admin.id,
-    actorName: admin.fullName,
-    action: 'CLAIM_INITIAL_ADMIN',
-    entityType: 'user',
-    entityId: admin.id,
-  })
-  persistStore()
-  return admin
-}
-
 export function registerStudentAccount(params: {
   fullName: string
   email: string

@@ -14,7 +14,6 @@ import {
   acceptCommissionAgreement,
   addCourseResource,
   authenticateUser,
-  claimInitialAdmin,
   createAssessment,
   createCourse,
   exportSyncPayloadForUser,
@@ -48,8 +47,12 @@ function makeAuthedRequest(url: string, userId: string, role: 'student' | 'tutor
   })
 }
 
+function getSeededAdmin(store: ReturnType<typeof resetStoreForTests>) {
+  return store.users.find((u) => u.roles.includes('admin'))!
+}
+
 function setupLiveTutorAndCourse(store: ReturnType<typeof resetStoreForTests>) {
-  const admin = claimInitialAdmin('AdminSecure!2026')
+  const admin = getSeededAdmin(store)
   const tutor = registerAccount({
     fullName: 'Amani Wanjiru',
     email: 'amani.live.test@example.com',
@@ -157,7 +160,7 @@ describe('Nexus E-Learning Critical Workflows', () => {
 
   it('3. Tutor application submission and admin approval creates profile & pending agreement', () => {
     const store = resetStoreForTests()
-    const admin = claimInitialAdmin('AdminSecure!2026')
+    const admin = getSeededAdmin(store)
     const applicant = registerAccount({
       fullName: 'Dr. Esther Chebet',
       email: 'esther.chebet@example.com',
@@ -203,7 +206,8 @@ describe('Nexus E-Learning Critical Workflows', () => {
   })
 
   it('4. Commission agreement acceptance is mandatory before course publication', () => {
-    const admin = claimInitialAdmin('AdminSecure!2026')
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
     const applicant = registerAccount({
       fullName: 'Samuel Ochieng',
       email: 'samuel.o@example.com',
@@ -570,7 +574,7 @@ describe('Nexus E-Learning Critical Workflows', () => {
 
   it('4b. Accepting commission agreement enables course publication by admin', () => {
     const store = resetStoreForTests()
-    const admin = claimInitialAdmin('AdminSecure!2026')
+    const admin = getSeededAdmin(store)
     const applicant = registerAccount({
       fullName: 'Wanjiku Mutua',
       email: 'wanjiku.m@example.com',
@@ -692,7 +696,7 @@ describe('Nexus E-Learning Critical Workflows', () => {
 
   it('19. Admin approval sync & cold-lambda hydration restores tutor role, refreshes session cookie, and allows safe role switching', async () => {
     const store = resetStoreForTests()
-    const admin = claimInitialAdmin('AdminSecure!2026')
+    const admin = getSeededAdmin(store)
     const applicant = upsertFirebaseUser({
       uid: 'fb-tutor-uid-99',
       email: 'verified.tutor@example.com',

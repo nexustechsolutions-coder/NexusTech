@@ -91,7 +91,7 @@ export function createSeedStore(): PlatformStore {
       activeRole: 'admin',
       emailVerified: true,
       isSuspended: false,
-      // Admin password is NEVER hardcoded; claimed via first-run setup, Google Sign-In, or ADMIN_BOOTSTRAP_PASSWORD env var.
+      // Admin password is NEVER hardcoded; authenticate via Google Sign-In or ADMIN_BOOTSTRAP_PASSWORD env var.
       passwordHash: process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim()
         ? hashPassword(process.env.ADMIN_BOOTSTRAP_PASSWORD.trim())
         : undefined,
