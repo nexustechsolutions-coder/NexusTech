@@ -6,15 +6,11 @@ import { getStore } from '@/lib/server/store'
 export default async function TutorLayout({ children }: { children: React.ReactNode }) {
   const user = await getAuthenticatedUser()
   if (!user) {
-    redirect('/login?next=/tutor/dashboard')
+    redirect('/login?next=/tutor/application')
   }
 
   const store = getStore()
   const hasApp = store.tutorApplications.some((a) => a.userId === user.id)
-  if (!user.roles.includes('tutor') && !user.roles.includes('admin') && !hasApp) {
-    redirect('/become-a-tutor')
-  }
-
   const notifications = store.notifications.filter((n) => n.userId === user.id)
 
   return (
@@ -22,6 +18,8 @@ export default async function TutorLayout({ children }: { children: React.ReactN
       role="tutor"
       userName={user.fullName}
       userEmail={user.email}
+      userRoles={user.roles}
+      hasTutorApplication={hasApp}
       notifications={notifications}
     >
       {children}

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { useState } from 'react'
 import {
   Award,
@@ -139,21 +139,25 @@ export function DashboardShell({
   role,
   userName,
   userEmail,
+  userRoles = [],
+  hasTutorApplication = false,
   notifications: initialNotifications,
   children,
 }: {
   role: AppRole
   userName: string
   userEmail: string
+  userRoles?: AppRole[]
+  hasTutorApplication?: boolean
   notifications: NotificationItem[]
   children: React.ReactNode
 }) {
   const pathname = usePathname()
-  const router = useRouter()
   const { signOutFirebase } = useFirebase()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
   const [notifications, setNotifications] = useState(initialNotifications)
+  const [switchingRole, setSwitchingRole] = useState(false)
 
   const navItems = role === 'admin' ? ADMIN_NAV : role === 'tutor' ? TUTOR_NAV : STUDENT_NAV
   const roleLabel =
@@ -165,11 +169,34 @@ export function DashboardShell({
     setNotifications((prev) => prev.map((n) => ({ ...n, readAt: n.readAt || new Date().toISOString() })))
   }
 
+  async function handleSwitchRole(targetRole: AppRole) {
+    if (switchingRole || targetRole === role) return
+    setSwitchingRole(true)
+    try {
+      const res = await fetch('/api/auth/switch-role', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: targetRole }),
+      })
+      if (res.ok) {
+        window.location.assign(
+          targetRole === 'admin'
+            ? '/admin/dashboard'
+            : targetRole === 'tutor'
+              ? '/tutor/dashboard'
+              : '/student/dashboard',
+        )
+        return
+      }
+    } finally {
+      setSwitchingRole(false)
+    }
+  }
+
   async function handleLogout() {
     await signOutFirebase().catch(() => {})
     await fetch('/api/auth/logout', { method: 'POST' })
-    router.push('/login')
-    router.refresh()
+    window.location.assign('/login')
   }
 
   const sidebarContent = (
@@ -216,6 +243,49 @@ export function DashboardShell({
         </ul>
       </nav>
       <div className="flex flex-col gap-1 border-t p-3">
+        {userRoles.includes('tutor') && role !== 'tutor' && (
+          <button
+            type="button"
+            disabled={switchingRole}
+            onClick={() => handleSwitchRole('tutor')}
+            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-brand-royal hover:bg-muted"
+          >
+            <GraduationCap className="size-4 shrink-0" aria-hidden="true" />
+            Switch to Tutor Portal
+          </button>
+        )}
+        {userRoles.includes('student') && role !== 'student' && (
+          <button
+            type="button"
+            disabled={switchingRole}
+            onClick={() => handleSwitchRole('student')}
+            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-brand-royal hover:bg-muted"
+          >
+            <BookOpen className="size-4 shrink-0" aria-hidden="true" />
+            Switch to Student Portal
+          </button>
+        )}
+        {userRoles.includes('admin') && role !== 'admin' && (
+          <button
+            type="button"
+            disabled={switchingRole}
+            onClick={() => handleSwitchRole('admin')}
+            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-brand-royal hover:bg-muted"
+          >
+            <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
+            Switch to Admin Console
+          </button>
+        )}
+        {role === 'student' && !userRoles.includes('tutor') && (
+          <Link
+            href="/tutor/application"
+            onClick={() => setSidebarOpen(false)}
+            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-brand-royal hover:bg-muted"
+          >
+            <UserCheck className="size-4 shrink-0" aria-hidden="true" />
+            {hasTutorApplication ? 'Tutor Application' : 'Apply as Tutor'}
+          </Link>
+        )}
         <Link
           href="/explore"
           className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground"

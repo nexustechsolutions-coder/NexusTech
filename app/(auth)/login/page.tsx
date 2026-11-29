@@ -19,7 +19,10 @@ export default async function LoginPage({
       next.startsWith('/') &&
       !next.startsWith('//') &&
       (!next.startsWith('/admin') || user.roles.includes('admin')) &&
-      (!next.startsWith('/tutor') || user.roles.includes('tutor') || user.roles.includes('admin'))
+      (!next.startsWith('/tutor') ||
+        next.startsWith('/tutor/application') ||
+        user.roles.includes('tutor') ||
+        user.roles.includes('admin'))
         ? next
         : null
     if (safeNext) redirect(safeNext)

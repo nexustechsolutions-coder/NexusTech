@@ -25,7 +25,12 @@ export default async function TutorApplicationPage() {
           Identity documents, academic certificates and safeguarding records are strictly confidential and reviewed by platform administrators.
         </p>
       </div>
-      <TutorApplicationClient application={application} docTokens={docTokens} />
+      <TutorApplicationClient
+        application={application}
+        docTokens={docTokens}
+        defaultFullName={user.fullName}
+        defaultEmail={user.email}
+      />
     </div>
   )
 }

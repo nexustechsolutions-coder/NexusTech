@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { buildSessionCookieHeader, sanitizeUser, signSessionToken } from '@/lib/server/auth'
 import { getAuthenticatedUser, hydrateStoreFromFirestore, upsertFirebaseUser } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
 
@@ -19,6 +20,18 @@ export async function POST(req: NextRequest) {
     }
 
     hydrateStoreFromFirestore({ payload, user })
+
+    if (user) {
+      const refreshedToken = signSessionToken(user.id, user.activeRole, undefined, {
+        email: user.email,
+        fullName: user.fullName,
+        roles: user.roles,
+      })
+      const res = NextResponse.json({ ok: true, user: sanitizeUser(user) })
+      res.headers.set('Set-Cookie', buildSessionCookieHeader(refreshedToken, req))
+      return res
+    }
+
     return NextResponse.json({ ok: true })
   } catch (err) {
     return NextResponse.json(

@@ -18,6 +18,7 @@ import {
   Trash2,
   Video,
 } from 'lucide-react'
+import { useFirebase } from '@/components/firebase/firebase-provider'
 import { LiveClassroomModal, SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
 import { formatDateShort, formatDateTime, formatKes, formatKesMinor } from '@/lib/format'
@@ -56,14 +57,19 @@ const LEVELS_LIST: EducationLevel[] = ['Primary', 'Junior School', 'Senior Schoo
 export function TutorApplicationClient({
   application: initialApp,
   docTokens,
+  defaultFullName = '',
+  defaultEmail = '',
 }: {
   application?: TutorApplication
   docTokens: Record<string, string>
+  defaultFullName?: string
+  defaultEmail?: string
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [app, setApp] = useState(initialApp)
-  const [fullLegalName, setFullLegalName] = useState(initialApp?.fullLegalName || '')
-  const [email, setEmail] = useState(initialApp?.email || '')
+  const [fullLegalName, setFullLegalName] = useState(initialApp?.fullLegalName || defaultFullName)
+  const [email, setEmail] = useState(initialApp?.email || defaultEmail)
   const [phone, setPhone] = useState(initialApp?.phone || '')
   const [residentialAddress, setResidentialAddress] = useState(initialApp?.residentialAddress || '')
   const [idNumber, setIdNumber] = useState(initialApp?.idNumber || '')
@@ -127,7 +133,7 @@ export function TutorApplicationClient({
           teachingType,
           teachesMinors,
           tscNumber: tscNumber || undefined,
-          experienceYears: Number(experienceYears),
+          experienceYears: Number.isFinite(Number(experienceYears)) ? Number(experienceYears) : 0,
           qualificationsSummary,
           referencesSummary,
           subjects,
@@ -136,15 +142,18 @@ export function TutorApplicationClient({
           newDocuments: queuedDocs,
         }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setErr(data.error || 'Could not save application.')
         return
       }
       setApp(data.application)
       setQueuedDocs([])
+      await syncNowToFirestore().catch(() => {})
       setMsg(submitNow ? 'Verification application submitted for administrator review.' : 'Draft saved.')
       router.refresh()
+    } catch {
+      setErr('Unable to save your application right now. Please try again.')
     } finally {
       setBusy(false)
     }

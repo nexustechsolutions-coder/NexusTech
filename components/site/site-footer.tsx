@@ -8,13 +8,14 @@ const COLUMNS = [
       { href: '/explore', label: 'Explore Courses' },
       { href: '/tutors', label: 'Find Tutors' },
       { href: '/verify-certificate', label: 'Verify Certificate' },
-      { href: '/register', label: 'Create Account' },
+      { href: '/register', label: 'Create Student Account' },
     ],
   },
   {
     title: 'Teach',
     links: [
-      { href: '/become-a-tutor', label: 'Become a Tutor' },
+      { href: '/register/tutor', label: 'Create Tutor Account' },
+      { href: '/become-a-tutor', label: 'Tutor Requirements' },
       { href: '/#how-it-works', label: 'How It Works' },
       { href: '/login', label: 'Tutor Login' },
     ],

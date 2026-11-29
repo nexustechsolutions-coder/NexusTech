@@ -20,6 +20,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       role="admin"
       userName={user.fullName}
       userEmail={user.email}
+      userRoles={user.roles}
       notifications={notifications}
     >
       {children}

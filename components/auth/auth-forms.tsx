@@ -44,7 +44,10 @@ function resolvePostAuthDestination(role: string, nextUrl?: string): string {
     nextUrl.startsWith('/') &&
     !nextUrl.startsWith('//') &&
     (!nextUrl.startsWith('/admin') || role === 'admin') &&
-    (!nextUrl.startsWith('/tutor') || role === 'tutor' || role === 'admin')
+    (!nextUrl.startsWith('/tutor') ||
+      nextUrl.startsWith('/tutor/application') ||
+      role === 'tutor' ||
+      role === 'admin')
   ) {
     return nextUrl
   }
@@ -263,11 +266,17 @@ export function LoginForm({
         </div>
       )}
 
-      <div className="text-center text-sm text-muted-foreground">
-        {'New to Nexus E-Learning? '}
-        <Link href="/register" className="font-medium text-brand-royal hover:underline">
-          Create an account
-        </Link>
+      <div className="flex flex-col items-center gap-1.5 text-center text-sm text-muted-foreground">
+        <span>New to Nexus E-Learning?</span>
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+          <Link href="/register" className="font-medium text-brand-royal hover:underline">
+            Student sign up
+          </Link>
+          <span aria-hidden="true" className="text-border">·</span>
+          <Link href="/register/tutor" className="font-medium text-brand-royal hover:underline">
+            Tutor sign up
+          </Link>
+        </div>
       </div>
       <Link href="/" className="text-center text-sm font-medium text-brand-royal hover:underline">
         Back to home
@@ -276,14 +285,13 @@ export function LoginForm({
   )
 }
 
-export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'student' | 'tutor' }) {
+export function StudentRegisterForm() {
   const { signInWithGoogle } = useFirebase()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [intendedRole, setIntendedRole] = useState<'student' | 'tutor'>(defaultRole)
   const [educationLevel, setEducationLevel] = useState('Senior School')
   const [isMinor, setIsMinor] = useState(false)
   const [guardianName, setGuardianName] = useState('')
@@ -298,14 +306,8 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
     setError('')
     setLoading(true)
     try {
-      const { user } = await signInWithGoogle(intendedRole)
-      if (user.activeRole === 'admin') {
-        window.location.assign('/admin/dashboard')
-      } else if (user.activeRole === 'tutor') {
-        window.location.assign('/tutor/dashboard')
-      } else {
-        window.location.assign(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
-      }
+      const { user } = await signInWithGoogle('student')
+      window.location.assign(resolvePostAuthDestination(user.activeRole))
     } catch (err) {
       const friendly = getFriendlyGoogleAuthMessage(err)
       if (friendly) setError(friendly)
@@ -318,7 +320,7 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
     setError('')
     setLoading(true)
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch('/api/auth/register/student', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -326,9 +328,8 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
           email,
           phone,
           password,
-          intendedRole,
           educationLevel,
-          isMinor: intendedRole === 'student' ? isMinor : false,
+          isMinor,
           guardianName,
           guardianRelationship,
           guardianPhone,
@@ -338,13 +339,13 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(data.error || 'Unable to create account.')
+        setError(data.error || 'Unable to create your student account.')
         setLoading(false)
         return
       }
-      window.location.assign(intendedRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
+      window.location.assign('/student/dashboard')
     } catch {
-      setError('Unable to create account right now. Please try again.')
+      setError('Unable to create your student account right now. Please try again.')
       setLoading(false)
     }
   }
@@ -352,39 +353,13 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
   return (
     <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
       <div className="flex flex-col gap-1.5 text-center">
-        <h1 className="text-2xl font-bold">
-          {intendedRole === 'tutor' ? 'Start your tutor application' : 'Create your student account'}
-        </h1>
+        <span className="mx-auto text-xs font-semibold uppercase tracking-wider text-brand-royal">
+          Student Account
+        </span>
+        <h1 className="text-2xl font-bold">Create your student account</h1>
         <p className="text-sm text-muted-foreground">
-          {intendedRole === 'tutor'
-            ? 'Create an account first, then submit your identity and qualification checks.'
-            : 'Join verified tutors and structured courses in minutes.'}
+          Join verified tutors, structured courses, and live classes in minutes.
         </p>
-      </div>
-
-      <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1" role="tablist" aria-label="Account type">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={intendedRole === 'student'}
-          onClick={() => setIntendedRole('student')}
-          className={`h-9 rounded-md text-sm font-medium transition-colors ${
-            intendedRole === 'student' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          I am a Student
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={intendedRole === 'tutor'}
-          onClick={() => setIntendedRole('tutor')}
-          className={`h-9 rounded-md text-sm font-medium transition-colors ${
-            intendedRole === 'tutor' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          Apply as Tutor
-        </button>
       </div>
 
       {error && (
@@ -394,11 +369,28 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
         </div>
       )}
 
+      <Button
+        type="button"
+        size="lg"
+        className="h-10 gap-2"
+        disabled={loading}
+        onClick={handleGoogleSignup}
+      >
+        <LogIn className="size-4" aria-hidden="true" />
+        Continue with Google
+      </Button>
+
+      <div className="relative flex items-center py-0.5">
+        <div className="grow border-t" />
+        <span className="mx-3 shrink-0 text-xs text-muted-foreground">or register student account with email</span>
+        <div className="grow border-t" />
+      </div>
+
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="reg-name" className="text-sm font-medium">Full name</label>
+          <label htmlFor="stu-name" className="text-sm font-medium">Full name</label>
           <input
-            id="reg-name"
+            id="stu-name"
             type="text"
             required
             autoComplete="name"
@@ -409,9 +401,9 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="reg-email" className="text-sm font-medium">Email</label>
+            <label htmlFor="stu-email" className="text-sm font-medium">Email</label>
             <input
-              id="reg-email"
+              id="stu-email"
               type="email"
               required
               autoComplete="email"
@@ -421,9 +413,9 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="reg-phone" className="text-sm font-medium">Phone (M-Pesa)</label>
+            <label htmlFor="stu-phone" className="text-sm font-medium">Phone (M-Pesa, optional)</label>
             <input
-              id="reg-phone"
+              id="stu-phone"
               type="tel"
               placeholder="+2547..."
               value={phone}
@@ -433,89 +425,85 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
           </div>
         </div>
 
-        {intendedRole === 'student' && (
-          <>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="reg-level" className="text-sm font-medium">Education level</label>
-              <select
-                id="reg-level"
-                value={educationLevel}
-                onChange={(e) => setEducationLevel(e.target.value)}
-                className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                {['Primary', 'Junior School', 'Senior School', 'University', 'Professional'].map((l) => (
-                  <option key={l} value={l}>{l}</option>
-                ))}
-              </select>
-            </div>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="stu-level" className="text-sm font-medium">Education level</label>
+          <select
+            id="stu-level"
+            value={educationLevel}
+            onChange={(e) => setEducationLevel(e.target.value)}
+            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            {['Primary', 'Junior School', 'Senior School', 'University', 'Professional'].map((l) => (
+              <option key={l} value={l}>{l}</option>
+            ))}
+          </select>
+        </div>
 
-            <label className="flex items-center gap-2 text-sm">
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={isMinor}
+            onChange={(e) => setIsMinor(e.target.checked)}
+            className="size-4 accent-[var(--brand-royal)]"
+          />
+          Learner is under 18 (requires guardian consent)
+        </label>
+
+        {isMinor && (
+          <div className="flex flex-col gap-3 rounded-xl border bg-muted/40 p-4">
+            <p className="text-xs font-semibold text-foreground">Parent / Guardian Details</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                type="text"
+                required
+                placeholder="Guardian full name"
+                value={guardianName}
+                onChange={(e) => setGuardianName(e.target.value)}
+                className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Relationship (e.g. Mother)"
+                value={guardianRelationship}
+                onChange={(e) => setGuardianRelationship(e.target.value)}
+                className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              <input
+                type="tel"
+                required
+                placeholder="Guardian phone"
+                value={guardianPhone}
+                onChange={(e) => setGuardianPhone(e.target.value)}
+                className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              <input
+                type="email"
+                required
+                placeholder="Guardian email"
+                value={guardianEmail}
+                onChange={(e) => setGuardianEmail(e.target.value)}
+                className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+            </div>
+            <label className="flex items-start gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
-                checked={isMinor}
-                onChange={(e) => setIsMinor(e.target.checked)}
-                className="size-4 accent-[var(--brand-royal)]"
+                required
+                checked={guardianConsent}
+                onChange={(e) => setGuardianConsent(e.target.checked)}
+                className="mt-0.5 size-4 accent-[var(--brand-royal)]"
               />
-              Learner is under 18 (requires guardian consent)
+              I confirm I am the parent or legal guardian and consent to the learner using Nexus E-Learning under Kenyan data protection safeguards.
             </label>
-
-            {isMinor && (
-              <div className="flex flex-col gap-3 rounded-xl border bg-muted/40 p-4">
-                <p className="text-xs font-semibold text-foreground">Parent / Guardian Details</p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Guardian full name"
-                    value={guardianName}
-                    onChange={(e) => setGuardianName(e.target.value)}
-                    className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Relationship (e.g. Mother)"
-                    value={guardianRelationship}
-                    onChange={(e) => setGuardianRelationship(e.target.value)}
-                    className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-                  />
-                  <input
-                    type="tel"
-                    required
-                    placeholder="Guardian phone"
-                    value={guardianPhone}
-                    onChange={(e) => setGuardianPhone(e.target.value)}
-                    className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-                  />
-                  <input
-                    type="email"
-                    required
-                    placeholder="Guardian email"
-                    value={guardianEmail}
-                    onChange={(e) => setGuardianEmail(e.target.value)}
-                    className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-                  />
-                </div>
-                <label className="flex items-start gap-2 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    required
-                    checked={guardianConsent}
-                    onChange={(e) => setGuardianConsent(e.target.checked)}
-                    className="mt-0.5 size-4 accent-[var(--brand-royal)]"
-                  />
-                  I confirm I am the parent or legal guardian and consent to the learner using Nexus E-Learning under Kenyan data protection safeguards.
-                </label>
-              </div>
-            )}
-          </>
+          </div>
         )}
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="reg-password" className="text-sm font-medium">Password (8+ characters)</label>
+          <label htmlFor="stu-password" className="text-sm font-medium">Password (8+ characters)</label>
           <div className="relative">
             <input
-              id="reg-password"
+              id="stu-password"
               type={showPassword ? 'text' : 'password'}
               required
               minLength={8}
@@ -535,28 +523,249 @@ export function RegisterForm({ defaultRole = 'student' }: { defaultRole?: 'stude
           </div>
         </div>
 
-        <Button type="submit" size="lg" className="h-10" disabled={loading}>
-          {loading ? 'Creating account...' : intendedRole === 'tutor' ? 'Create account & continue' : 'Create account'}
+        <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
+          {loading ? 'Creating student account...' : 'Create student account'}
         </Button>
       </form>
 
+      <div className="flex flex-col gap-2 border-t pt-4 text-center text-sm text-muted-foreground">
+        <div>
+          {'Already have an account? '}
+          <Link href="/login" className="font-medium text-brand-royal hover:underline">
+            Sign in
+          </Link>
+        </div>
+        <div>
+          {'Applying to teach? '}
+          <Link href="/register/tutor" className="font-medium text-brand-royal hover:underline">
+            Create a tutor account
+          </Link>
+        </div>
+      </div>
+      <Link href="/" className="text-center text-sm font-medium text-brand-royal hover:underline">
+        Back to home
+      </Link>
+    </div>
+  )
+}
+
+export function TutorRegisterForm() {
+  const { signInWithGoogle } = useFirebase()
+  const [fullName, setFullName] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+  const [teachingType, setTeachingType] = useState<
+    'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages'
+  >('Academic School')
+  const [primarySubject, setPrimarySubject] = useState('Mathematics')
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  async function handleGoogleSignup() {
+    setError('')
+    setLoading(true)
+    try {
+      const { user } = await signInWithGoogle('tutor')
+      if (user.activeRole === 'admin') {
+        window.location.assign('/admin/dashboard')
+      } else if (user.roles.includes('tutor')) {
+        window.location.assign('/tutor/dashboard')
+      } else {
+        window.location.assign('/tutor/application')
+      }
+    } catch (err) {
+      const friendly = getFriendlyGoogleAuthMessage(err)
+      if (friendly) setError(friendly)
+      setLoading(false)
+    }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setError('')
+    setLoading(true)
+    try {
+      const res = await fetch('/api/auth/register/tutor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName,
+          email,
+          phone,
+          teachingType,
+          primarySubject,
+          password,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(data.error || 'Unable to create your tutor account.')
+        setLoading(false)
+        return
+      }
+      window.location.assign('/tutor/application')
+    } catch {
+      setError('Unable to create your tutor account right now. Please try again.')
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
+      <div className="flex flex-col gap-3 text-center">
+        <div className="mx-auto flex items-center gap-2 text-xs font-semibold">
+          <span className="rounded-md bg-primary/10 px-2.5 py-1 text-primary">Step 1: Create Account</span>
+          <span aria-hidden="true" className="text-muted-foreground">→</span>
+          <span className="rounded-md bg-muted px-2.5 py-1 text-muted-foreground">Step 2: Verification Application</span>
+        </div>
+        <h1 className="text-2xl font-bold">Create your tutor account</h1>
+        <p className="text-sm text-muted-foreground">
+          Set up your educator credentials first, then submit your ID and academic qualifications for review.
+        </p>
+      </div>
+
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
+
       <Button
         type="button"
-        variant="outline"
         size="lg"
         className="h-10 gap-2"
         disabled={loading}
         onClick={handleGoogleSignup}
       >
         <LogIn className="size-4" aria-hidden="true" />
-        Continue with Google
+        Continue with Google to Apply
       </Button>
 
-      <div className="text-center text-sm text-muted-foreground">
-        {'Already have an account? '}
-        <Link href="/login" className="font-medium text-brand-royal hover:underline">
-          Sign in
-        </Link>
+      <div className="relative flex items-center py-0.5">
+        <div className="grow border-t" />
+        <span className="mx-3 shrink-0 text-xs text-muted-foreground">or create tutor account with email</span>
+        <div className="grow border-t" />
+      </div>
+
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="tut-name" className="text-sm font-medium">Full legal name</label>
+          <input
+            id="tut-name"
+            type="text"
+            required
+            autoComplete="name"
+            placeholder="As shown on your National ID or passport"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="tut-email" className="text-sm font-medium">Email</label>
+            <input
+              id="tut-email"
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="tut-phone" className="text-sm font-medium">Phone (M-Pesa / Contact)</label>
+            <input
+              id="tut-phone"
+              type="tel"
+              required
+              placeholder="+2547..."
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="tut-type" className="text-sm font-medium">Teaching category</label>
+            <select
+              id="tut-type"
+              value={teachingType}
+              onChange={(e) =>
+                setTeachingType(
+                  e.target.value as 'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages',
+                )
+              }
+              className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages'].map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="tut-subject" className="text-sm font-medium">Primary subject</label>
+            <input
+              id="tut-subject"
+              type="text"
+              required
+              placeholder="e.g. Mathematics, Physics, Python"
+              value={primarySubject}
+              onChange={(e) => setPrimarySubject(e.target.value)}
+              className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="tut-password" className="text-sm font-medium">Password (8+ characters)</label>
+          <div className="relative">
+            <input
+              id="tut-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="h-10 w-full rounded-lg border border-input bg-background px-3 pr-10 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
+            >
+              {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+            </button>
+          </div>
+        </div>
+
+        <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
+          {loading ? 'Creating tutor account...' : 'Create tutor account & continue'}
+        </Button>
+      </form>
+
+      <div className="flex flex-col gap-2 border-t pt-4 text-center text-sm text-muted-foreground">
+        <div>
+          {'Already have an account? '}
+          <Link href="/login" className="font-medium text-brand-royal hover:underline">
+            Sign in
+          </Link>
+        </div>
+        <div>
+          {'Looking to learn instead? '}
+          <Link href="/register" className="font-medium text-brand-royal hover:underline">
+            Create a student account
+          </Link>
+        </div>
       </div>
       <Link href="/" className="text-center text-sm font-medium text-brand-royal hover:underline">
         Back to home
@@ -638,6 +847,7 @@ export function ResetPasswordForm({ initialToken = '' }: { initialToken?: string
   const router = useRouter()
   const [token, setToken] = useState(initialToken)
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -696,15 +906,25 @@ export function ResetPasswordForm({ initialToken = '' }: { initialToken?: string
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="rp-password" className="text-sm font-medium">New password</label>
-          <input
-            id="rp-password"
-            type="password"
-            required
-            minLength={8}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
-          />
+          <div className="relative">
+            <input
+              id="rp-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="h-10 w-full rounded-lg border border-input bg-background px-3 pr-10 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
+            >
+              {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+            </button>
+          </div>
         </div>
         <Button type="submit" size="lg" className="h-10" disabled={loading}>
           {loading ? 'Updating...' : 'Update password'}

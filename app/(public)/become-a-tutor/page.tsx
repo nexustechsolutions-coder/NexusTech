@@ -3,11 +3,13 @@ import Link from 'next/link'
 import { FileText, Handshake, IdCard, ShieldCheck, Wallet } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { PageHeader } from '@/components/site/page-header'
+import { getAuthenticatedUser } from '@/lib/server/domain'
 
 export const metadata: Metadata = {
   title: 'Become a Tutor',
   description: 'Apply to teach on Nexus E-Learning. Learn about verification requirements, revenue sharing and weekly payouts.',
 }
+export const dynamic = 'force-dynamic'
 
 const REQUIREMENTS = [
   {
@@ -29,7 +31,19 @@ const REQUIREMENTS = [
 
 const WORKFLOW = ['Draft', 'Submitted', 'Under review', 'Additional info (if needed)', 'Approved']
 
-export default function BecomeTutorPage() {
+export default async function BecomeTutorPage() {
+  const user = await getAuthenticatedUser()
+  const ctaHref = user
+    ? user.roles.includes('tutor')
+      ? '/tutor/dashboard'
+      : '/tutor/application'
+    : '/register/tutor'
+  const ctaText = user
+    ? user.roles.includes('tutor')
+      ? 'Open Tutor Portal'
+      : 'Continue Tutor Application'
+    : 'Create tutor account'
+
   return (
     <>
       <PageHeader
@@ -94,9 +108,13 @@ export default function BecomeTutorPage() {
         </section>
 
         <div className="flex flex-col items-start gap-4 rounded-2xl bg-primary p-8 text-primary-foreground sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-lg font-semibold">Ready to apply? Create an account to start your application.</p>
-          <Link href="/register?role=tutor" className={buttonVariants({ variant: 'secondary', size: 'lg', className: 'h-11 px-6' })}>
-            Start application
+          <p className="text-lg font-semibold">
+            {user
+              ? 'Your account is active. Open your verification form to complete and submit your credentials.'
+              : 'Ready to apply? Sign in with Google or create an account to start your application.'}
+          </p>
+          <Link href={ctaHref} className={buttonVariants({ variant: 'secondary', size: 'lg', className: 'h-11 px-6' })}>
+            {ctaText}
           </Link>
         </div>
       </div>

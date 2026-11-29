@@ -59,7 +59,7 @@ export function Hero() {
               className: 'h-12 rounded-xl px-6 text-base shadow-lg shadow-primary/30',
             })}
           >
-            Create your account
+            Create student account
             <ArrowRight data-icon="inline-end" aria-hidden="true" />
           </Link>
           <Link
@@ -70,7 +70,7 @@ export function Hero() {
               className: 'h-12 rounded-xl bg-background/60 px-6 text-base backdrop-blur',
             })}
           >
-            {"I'm a tutor"}
+            Apply as a tutor
           </Link>
         </div>
         <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">

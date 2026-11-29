@@ -54,6 +54,7 @@ import {
   toFirestoreCourseResource,
   toFirestoreEnrollment,
   toFirestoreLiveClass,
+  toFirestoreNotificationItem,
   toFirestorePayment,
   toFirestorePlatformSettings,
   toFirestoreTutorApplication,
@@ -66,6 +67,7 @@ import {
 
 export interface SyncExportPayload {
   currentUser: User
+  users?: Omit<User, 'passwordHash'>[]
   studentProfile?: StudentProfile
   tutorProfiles: TutorProfile[]
   tutorApplications: TutorApplication[]
@@ -89,6 +91,8 @@ export interface SyncExportPayload {
 }
 
 export interface HydrateStorePayload {
+  users?: Partial<User>[]
+  userPublic?: Partial<User>
   courses?: Partial<Course>[]
   tutorProfiles?: Partial<TutorProfile>[]
   tutorReviews?: Partial<TutorReview>[]
@@ -307,6 +311,8 @@ export async function fetchUserScopedFromFirestore(
   const cleanUid = clampId(uid)
 
   const [
+    userPublicSnap,
+    allUsers,
     courses,
     tutorProfiles,
     tutorApplications,
@@ -323,6 +329,8 @@ export async function fetchUserScopedFromFirestore(
     conversationsRaw,
     privateSnap,
   ] = await Promise.all([
+    safeGetDoc(['users', cleanUid]),
+    isAdminUser ? safeListQuery('users') : Promise.resolve([]),
     isAdminUser
       ? safeListQuery('courses')
       : safeListQuery('courses', where('tutorId', '==', cleanUid)),
@@ -388,6 +396,10 @@ export async function fetchUserScopedFromFirestore(
     isAdminUser ? items : excludeDemoRecords(items)
 
   return {
+    userPublic: userPublicSnap.exists()
+      ? (normalizeDocData(userPublicSnap.data()) as Partial<User>)
+      : undefined,
+    users: isAdminUser ? (allUsers as Partial<User>[]) : undefined,
     courses: filterOutDemo(courses as Partial<Course>[]),
     tutorProfiles: filterOutDemo(tutorProfiles as Partial<TutorProfile>[]),
     tutorApplications: filterOutDemo(tutorApplications as Partial<TutorApplication>[]),
@@ -450,6 +462,23 @@ export async function syncExportedSnapshotToFirestore(
       const id = clampId(earning.id)
       await safeUpsertDoc(['tutorEarnings', id], (createdAtVal, isCreate) => {
         const base = toFirestoreTutorEarning(earning, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+
+    for (const u of payload.users || []) {
+      const targetUid = clampId(u.firebaseUid || u.id)
+      if (!targetUid || LEGACY_DEMO_ID_SET.has(targetUid) || targetUid === 'user-admin-01') continue
+      await safeUpsertDoc(['users', targetUid], (createdAtVal, isCreate) => {
+        const base = toFirestoreUserPublic({ ...(u as User), id: targetUid }, serverTimestamp(), isCreate)
+        return isCreate ? base : { ...base, createdAt: createdAtVal }
+      })
+    }
+
+    for (const notif of (payload.notifications || []).slice(0, 30)) {
+      const id = clampId(notif.id)
+      await safeUpsertDoc(['notifications', id], (createdAtVal, isCreate) => {
+        const base = toFirestoreNotificationItem(notif, serverTimestamp(), isCreate)
         return isCreate ? base : { ...base, createdAt: createdAtVal }
       })
     }
@@ -541,17 +570,32 @@ export async function syncExportedSnapshotToFirestore(
     : payload.tutorApplications.filter((a) => clampId(a.userId) === uid)
   for (const app of writableApps) {
     const aid = clampId(app.id)
+    const snap = await safeGetDoc(['tutorApplications', aid])
     if (!isAdminUser) {
-      const snap = await safeGetDoc(['tutorApplications', aid])
       if (snap.exists() && !['draft', 'info_required'].includes(String(snap.data().status))) {
         continue
       }
       if (!['draft', 'submitted'].includes(app.status)) continue
     }
-    await safeUpsertDoc(['tutorApplications', aid], (createdAtVal, isCreate) => {
-      const base = toFirestoreTutorApplication(app, serverTimestamp(), isCreate)
-      return isCreate ? base : { ...base, createdAt: createdAtVal }
-    })
+    const existingData = snap.exists() ? snap.data() : undefined
+    const isCreate = !snap.exists()
+    const createdAtVal = isCreate ? serverTimestamp() : existingData?.createdAt ?? serverTimestamp()
+    const base = toFirestoreTutorApplication(app, serverTimestamp(), isCreate)
+    if (!isAdminUser && existingData) {
+      if (existingData.reviewerNotes !== undefined) {
+        ;(base as Record<string, unknown>).reviewerNotes = existingData.reviewerNotes
+      } else {
+        delete (base as Record<string, unknown>).reviewerNotes
+      }
+      base.identityVerified = Boolean(existingData.identityVerified)
+      base.qualificationsVerified = Boolean(existingData.qualificationsVerified)
+      base.safeguardingVerified = Boolean(existingData.safeguardingVerified)
+    }
+    try {
+      await setDoc(doc(db, 'tutorApplications', aid), isCreate ? base : { ...base, createdAt: createdAtVal })
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `tutorApplications/${aid}`)
+    }
   }
 
   // Payments (admin or student initiated/pending)

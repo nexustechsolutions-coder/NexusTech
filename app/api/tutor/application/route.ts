@@ -9,38 +9,51 @@ const docSchema = z.object({
   sizeBytes: z.number().int().positive().max(15_000_000),
 })
 
-const schema = z.object({
-  fullLegalName: z.string().min(2).max(120),
-  email: z.string().email(),
-  phone: z.string().min(5).max(30),
-  residentialAddress: z.string().min(3).max(200),
-  idNumber: z.string().min(3).max(60),
-  teachingType: z.enum(['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages']),
-  teachesMinors: z.boolean(),
+const draftSchema = z.object({
+  fullLegalName: z.string().max(120).optional().default(''),
+  email: z.string().max(254).optional().default(''),
+  phone: z.string().max(30).optional().default(''),
+  residentialAddress: z.string().max(200).optional().default(''),
+  idNumber: z.string().max(60).optional().default(''),
+  teachingType: z
+    .enum(['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages'])
+    .optional()
+    .default('Academic School'),
+  teachesMinors: z.boolean().optional().default(false),
   tscNumber: z.string().max(60).optional(),
-  experienceYears: z.number().int().min(0).max(60),
-  qualificationsSummary: z.string().min(5).max(1000),
-  referencesSummary: z.string().min(5).max(600),
-  subjects: z.array(z.string()).min(1),
-  levels: z.array(z.enum(['Primary', 'Junior School', 'Senior School', 'University', 'Professional'])).min(1),
-  submitNow: z.boolean().optional(),
+  experienceYears: z.number().int().min(0).max(60).optional().default(0),
+  qualificationsSummary: z.string().max(1000).optional().default(''),
+  referencesSummary: z.string().max(600).optional().default(''),
+  subjects: z.array(z.string()).optional().default([]),
+  levels: z
+    .array(z.enum(['Primary', 'Junior School', 'Senior School', 'University', 'Professional']))
+    .optional()
+    .default([]),
+  submitNow: z.boolean().optional().default(false),
   newDocuments: z.array(docSchema).optional(),
 })
 
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!user) return NextResponse.json({ error: 'Please sign in to continue your application.' }, { status: 401 })
 
   try {
     const body = await req.json()
-    const parsed = schema.safeParse(body)
+    const parsed = draftSchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || 'Please complete all required verification fields.' },
+        { error: parsed.error.issues[0]?.message || 'Please check your application details.' },
         { status: 400 },
       )
     }
-    const application = upsertTutorApplication(user.id, parsed.data)
+
+    const input = {
+      ...parsed.data,
+      fullLegalName: parsed.data.fullLegalName.trim() || user.fullName,
+      email: parsed.data.email.trim() || user.email,
+    }
+
+    const application = upsertTutorApplication(user.id, input)
     return NextResponse.json({ application })
   } catch (err) {
     return NextResponse.json(

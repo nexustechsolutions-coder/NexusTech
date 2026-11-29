@@ -3,8 +3,13 @@ import { beforeEach, describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
 import { GET as getFileRoute } from '@/app/api/files/[token]/route'
 import { POST as adminPost } from '@/app/api/admin/route'
+import { POST as switchRolePost } from '@/app/api/auth/switch-role/route'
+import { POST as registerStudentPost } from '@/app/api/auth/register/student/route'
+import { POST as registerTutorPost } from '@/app/api/auth/register/tutor/route'
+import { POST as hydratePost } from '@/app/api/sync/hydrate/route'
+import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
 import { calculateCommission } from '@/lib/finance/commission'
-import { signSessionToken } from '@/lib/server/auth'
+import { signSessionToken, verifySessionToken } from '@/lib/server/auth'
 import {
   acceptCommissionAgreement,
   addCourseResource,
@@ -12,6 +17,7 @@ import {
   claimInitialAdmin,
   createAssessment,
   createCourse,
+  exportSyncPayloadForUser,
   getAuthenticatedUser,
   hasActiveEnrollment,
   initiateEnrollmentPayment,
@@ -22,6 +28,7 @@ import {
   reviewTutorApplication,
   startAssessmentAttempt,
   submitAssessmentAttempt,
+  upsertFirebaseUser,
   upsertTutorApplication,
   verifyAndCompletePayment,
   verifyCertificatePublic,
@@ -638,5 +645,217 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(restored.id, 'usr-stateless-01')
     assert.equal(restored.email, 'stateless.student@example.com')
     assert.equal(restored.activeRole, 'student')
+  })
+
+  it('18. Existing student applying as tutor saves partial draft and validates full submission', async () => {
+    const store = resetStoreForTests()
+    const student = upsertFirebaseUser({
+      uid: 'fb-tutor-applicant-1',
+      email: 'existing.learner@example.com',
+      fullName: 'Grace Njoki',
+      intendedRole: 'student',
+    })
+    assert.equal(store.tutorApplications.length, 0)
+
+    // Signing in again with intendedRole='tutor' creates draft application for existing user
+    upsertFirebaseUser({
+      uid: 'fb-tutor-applicant-1',
+      email: 'existing.learner@example.com',
+      fullName: 'Grace Njoki',
+      intendedRole: 'tutor',
+    })
+    assert.equal(store.tutorApplications.length, 1)
+    assert.equal(store.tutorApplications[0]!.status, 'draft')
+
+    // Saving partial draft via /api/tutor/application succeeds without requiring all fields
+    const draftReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', student.id, 'student', {
+      fullLegalName: 'Grace Njoki',
+      email: student.email,
+      phone: '',
+      submitNow: false,
+    })
+    const draftRes = await tutorAppPost(draftReq)
+    assert.equal(draftRes.status, 200)
+
+    // Submitting incomplete application fails with clear human-readable message
+    const badSubmitReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', student.id, 'student', {
+      fullLegalName: 'Grace Njoki',
+      email: student.email,
+      phone: '',
+      submitNow: true,
+    })
+    const badSubmitRes = await tutorAppPost(badSubmitReq)
+    assert.equal(badSubmitRes.status, 400)
+    const badJson = (await badSubmitRes.json()) as { error: string }
+    assert.match(badJson.error, /phone number/i)
+  })
+
+  it('19. Admin approval sync & cold-lambda hydration restores tutor role, refreshes session cookie, and allows safe role switching', async () => {
+    const store = resetStoreForTests()
+    const admin = claimInitialAdmin('AdminSecure!2026')
+    const applicant = upsertFirebaseUser({
+      uid: 'fb-tutor-uid-99',
+      email: 'verified.tutor@example.com',
+      fullName: 'Samuel Kamau',
+      intendedRole: 'tutor',
+    })
+    const app = upsertTutorApplication(applicant.id, {
+      fullLegalName: 'Samuel Kamau',
+      email: applicant.email,
+      phone: '+254722999888',
+      residentialAddress: 'Nairobi',
+      idNumber: '25443322',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 6,
+      qualificationsSummary: 'BEd Physics & Mathematics',
+      referencesSummary: 'Head of Science',
+      subjects: ['Physics'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+    reviewTutorApplication({
+      applicationId: app.id,
+      admin,
+      status: 'approved',
+      reviewerNotes: 'Approved',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+      initialPlatformPercent: 25,
+    })
+
+    const exported = exportSyncPayloadForUser(admin)
+    assert.ok(exported.users?.some((u) => u.id === applicant.id && u.roles.includes('tutor')))
+
+    // Simulate cold lambda where user initially authenticates before hydration
+    resetStoreForTests()
+    const coldUser = upsertFirebaseUser({
+      uid: 'fb-tutor-uid-99',
+      email: 'verified.tutor@example.com',
+      fullName: 'Samuel Kamau',
+    })
+    assert.deepEqual(coldUser.roles, ['student'])
+
+    const hydrateReq = makeAuthedRequest('http://localhost:3000/api/sync/hydrate', coldUser.id, 'student', {
+      userPublic: {
+        uid: 'fb-tutor-uid-99',
+        roles: ['student', 'tutor'],
+        activeRole: 'tutor',
+        isSuspended: false,
+      },
+      tutorProfiles: exported.tutorProfiles,
+      tutorApplications: exported.tutorApplications,
+      commissionAgreements: exported.commissionAgreements,
+    })
+    const hydrateRes = await hydratePost(hydrateReq)
+    assert.equal(hydrateRes.status, 200)
+    const hydrateBody = (await hydrateRes.json()) as { user: { roles: string[]; activeRole: string } }
+    assert.ok(hydrateBody.user.roles.includes('tutor'))
+    assert.equal(hydrateBody.user.activeRole, 'tutor')
+
+    const setCookie = hydrateRes.headers.get('set-cookie') || ''
+    const cookieToken = setCookie.split(';')[0]?.replace('nexus_session=', '') || ''
+    const decodedCookie = verifySessionToken(cookieToken)
+    assert.ok(decodedCookie?.roles?.includes('tutor'))
+    assert.equal(decodedCookie?.activeRole, 'tutor')
+
+    // Multi-role user can switch between tutor and student, but cannot escalate to admin
+    const switchStudentReq = makeAuthedRequest('http://localhost:3000/api/auth/switch-role', coldUser.id, 'tutor', {
+      role: 'student',
+    })
+    const switchStudentRes = await switchRolePost(switchStudentReq)
+    assert.equal(switchStudentRes.status, 200)
+    const switchBody = (await switchStudentRes.json()) as { user: { activeRole: string } }
+    assert.equal(switchBody.user.activeRole, 'student')
+
+    const escalateReq = makeAuthedRequest('http://localhost:3000/api/auth/switch-role', coldUser.id, 'student', {
+      role: 'admin',
+    })
+    const escalateRes = await switchRolePost(escalateReq)
+    assert.equal(escalateRes.status, 403)
+  })
+
+  it('20. Separated /api/auth/register/student and /api/auth/register/tutor enforce distinct validation and onboarding state', async () => {
+    const store = resetStoreForTests()
+
+    // Minor student without guardian consent is rejected
+    const badMinorReq = new NextRequest('http://localhost:3000/api/auth/register/student', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Minor Learner',
+        email: 'minor.learner@example.com',
+        password: 'Password123!',
+        educationLevel: 'Junior School',
+        isMinor: true,
+        guardianConsent: false,
+      }),
+    })
+    const badMinorRes = await registerStudentPost(badMinorReq)
+    assert.equal(badMinorRes.status, 400)
+
+    // Adult student registers cleanly with no tutorApplication created
+    const studentReq = new NextRequest('http://localhost:3000/api/auth/register/student', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Faith Chebet',
+        email: 'faith.chebet@example.com',
+        password: 'Password123!',
+        educationLevel: 'University',
+        isMinor: false,
+      }),
+    })
+    const studentRes = await registerStudentPost(studentReq)
+    assert.equal(studentRes.status, 201)
+    const studentJson = (await studentRes.json()) as { user: { id: string; roles: string[]; activeRole: string } }
+    assert.deepEqual(studentJson.user.roles, ['student'])
+    assert.equal(studentJson.user.activeRole, 'student')
+    assert.equal(store.tutorApplications.length, 0)
+    assert.equal(store.studentProfiles.find((p) => p.userId === studentJson.user.id)?.educationLevel, 'University')
+    assert.match(studentRes.headers.get('set-cookie') || '', /nexus_session=/)
+
+    // Tutor applicant without required phone number is rejected
+    const badTutorReq = new NextRequest('http://localhost:3000/api/auth/register/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Peter Omondi',
+        email: 'peter.omondi@example.com',
+        phone: '',
+        password: 'Password123!',
+        teachingType: 'Coding / Skills',
+        primarySubject: 'Python',
+      }),
+    })
+    const badTutorRes = await registerTutorPost(badTutorReq)
+    assert.equal(badTutorRes.status, 400)
+
+    // Valid tutor applicant registers with pre-filled draft application and no premature tutor role
+    const tutorReq = new NextRequest('http://localhost:3000/api/auth/register/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Peter Omondi',
+        email: 'peter.omondi@example.com',
+        phone: '+254711223344',
+        password: 'Password123!',
+        teachingType: 'Coding / Skills',
+        primarySubject: 'Python',
+      }),
+    })
+    const tutorRes = await registerTutorPost(tutorReq)
+    assert.equal(tutorRes.status, 201)
+    const tutorJson = (await tutorRes.json()) as { user: { id: string; roles: string[]; activeRole: string } }
+    assert.deepEqual(tutorJson.user.roles, ['student'])
+    assert.equal(tutorJson.user.activeRole, 'student')
+    const draftApp = store.tutorApplications.find((a) => a.userId === tutorJson.user.id)
+    assert.ok(draftApp)
+    assert.equal(draftApp.status, 'draft')
+    assert.equal(draftApp.phone, '+254711223344')
+    assert.equal(draftApp.teachingType, 'Coding / Skills')
+    assert.deepEqual(draftApp.subjects, ['Python'])
+    assert.match(tutorRes.headers.get('set-cookie') || '', /nexus_session=/)
   })
 })

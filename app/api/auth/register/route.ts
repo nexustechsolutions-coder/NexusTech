@@ -16,6 +16,8 @@ const registerSchema = z.object({
   guardianPhone: z.string().max(30).optional(),
   guardianEmail: z.string().email().optional().or(z.literal('')),
   guardianConsent: z.boolean().optional(),
+  teachingType: z.enum(['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages']).optional(),
+  primarySubject: z.string().max(80).optional(),
 })
 
 export async function POST(req: NextRequest) {

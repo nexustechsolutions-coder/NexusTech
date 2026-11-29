@@ -12,6 +12,7 @@ import type {
   CourseResource,
   Enrollment,
   LiveClass,
+  NotificationItem,
   PaymentTransaction,
   PlatformSettings,
   StudentProfile,
@@ -96,7 +97,7 @@ export function toFirestoreTutorApplication(app: TutorApplication, ts: FieldValu
   return {
     id: clampId(app.id),
     userId: clampId(app.userId),
-    fullLegalName: clampStr(app.fullLegalName, 140, 'Applicant'),
+    fullLegalName: clampStr(app.fullLegalName || 'Applicant', 140, 'Applicant'),
     email: clampStr(app.email, 254),
     phone: clampStr(app.phone || '', 32),
     residentialAddress: clampStr(app.residentialAddress || '', 300),
@@ -110,7 +111,7 @@ export function toFirestoreTutorApplication(app: TutorApplication, ts: FieldValu
     subjects: clampStrList(app.subjects, 20, 80),
     levels: clampStrList(app.levels, 5, 40),
     status: app.status,
-    reviewerNotes: clampStr(app.reviewerNotes || '', 1000),
+    ...(app.reviewerNotes ? { reviewerNotes: clampStr(app.reviewerNotes, 1000) } : {}),
     identityVerified: Boolean(app.identityVerified),
     qualificationsVerified: Boolean(app.qualificationsVerified),
     safeguardingVerified: Boolean(app.safeguardingVerified),
@@ -394,5 +395,18 @@ export function toFirestoreAuditLog(log: AuditLogEntry, ts: FieldValue) {
     entityType: clampStr(log.entityType, 64),
     ...(log.entityId ? { entityId: clampStr(log.entityId, 128) } : {}),
     createdAt: ts,
+  }
+}
+
+export function toFirestoreNotificationItem(n: NotificationItem, ts: FieldValue, isCreate: boolean) {
+  return {
+    id: clampId(n.id),
+    userId: clampId(n.userId),
+    category: clampStr(n.category, 64, 'system'),
+    title: clampStr(n.title, 180, 'Notification'),
+    body: clampStr(n.body, 1000, 'Notification update'),
+    ...(n.readAt ? { readAt: clampStr(n.readAt, 64) } : {}),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
   }
 }

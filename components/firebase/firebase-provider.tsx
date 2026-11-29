@@ -1,5 +1,6 @@
 'use client'
 
+import { useRouter } from 'next/navigation'
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { onIdTokenChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth'
 import { auth, googleProvider, testConnection } from '@/lib/firebase/client'
@@ -65,6 +66,10 @@ export class FirebaseErrorBoundary extends React.Component<
 }
 
 export function FirebaseProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter()
+  const routerRef = useRef(router)
+  routerRef.current = router
+
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const syncedUidRef = useRef<string | null>(null)
@@ -133,15 +138,22 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
 
     const hasScopedDocs =
+      Boolean(scoped.userPublic) ||
+      Boolean(scoped.users && scoped.users.length > 0) ||
       (scoped.courses && scoped.courses.length > 0) ||
+      (scoped.tutorProfiles && scoped.tutorProfiles.length > 0) ||
       (scoped.tutorApplications && scoped.tutorApplications.length > 0) ||
       (scoped.enrollments && scoped.enrollments.length > 0) ||
       (scoped.payments && scoped.payments.length > 0) ||
+      (scoped.commissionAgreements && scoped.commissionAgreements.length > 0) ||
+      (scoped.tutorEarnings && scoped.tutorEarnings.length > 0) ||
       (scoped.assessments && scoped.assessments.length > 0) ||
+      (scoped.notifications && scoped.notifications.length > 0) ||
       (scoped.conversations && scoped.conversations.length > 0)
 
+    let hydratedUser: User | undefined
     if (hasScopedDocs) {
-      await nativeFetch('/api/sync/hydrate', {
+      const hydrateRes = await nativeFetch('/api/sync/hydrate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -149,12 +161,27 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         },
         body: JSON.stringify(scoped),
       })
+      if (hydrateRes.ok) {
+        const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as { user?: User }
+        if (hydrateJson.user) hydratedUser = hydrateJson.user
+      }
+      if (
+        intendedRole === 'tutor' &&
+        (!scoped.tutorApplications || scoped.tutorApplications.length === 0) &&
+        exportPayload &&
+        exportPayload.tutorApplications.length > 0
+      ) {
+        await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
+      }
     } else if (exportPayload) {
       // Persist initial settings/user docs when Firestore has no records yet
       await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
     }
 
-    return sessionData
+    return {
+      user: hydratedUser || sessionData.user,
+      isAdminEmail: sessionData.isAdminEmail,
+    }
   }, [])
 
   const signInWithGoogle = useCallback(
@@ -185,11 +212,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           publicData.settings
         ) {
           const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
-          await nativeFetch('/api/sync/hydrate', {
+          const res = await nativeFetch('/api/sync/hydrate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(publicData),
           })
+          if (res.ok) {
+            routerRef.current.refresh()
+          }
         }
       } catch {
         // Non-fatal on initial boot before data is seeded
@@ -209,6 +239,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         syncedUidRef.current = fbUser.uid
         try {
           await hydrateForUser(fbUser)
+          routerRef.current.refresh()
         } catch (err) {
           console.error('Firebase session sync error:', err)
         }

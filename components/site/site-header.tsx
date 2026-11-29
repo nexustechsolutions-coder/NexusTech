@@ -90,8 +90,8 @@ export function SiteHeader({ currentUser = null }: { currentUser?: HeaderUser })
               <Link href="/become-a-tutor" className={buttonVariants({ variant: 'outline', size: 'lg' })}>
                 Become a Tutor
               </Link>
-              <Link href="/register" className={buttonVariants({ size: 'lg', className: 'px-4' })}>
-                Register
+              <Link href="/register" className={buttonVariants({ size: 'lg', className: 'px-4 whitespace-nowrap' })}>
+                Student Sign Up
               </Link>
             </>
           )}
@@ -148,7 +148,7 @@ export function SiteHeader({ currentUser = null }: { currentUser?: HeaderUser })
                   Login
                 </Link>
                 <Link href="/register" onClick={() => setOpen(false)} className={buttonVariants({ size: 'lg', className: 'flex-1' })}>
-                  Register
+                  Student Sign Up
                 </Link>
               </div>
             </div>
