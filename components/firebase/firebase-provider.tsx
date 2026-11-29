@@ -5,6 +5,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { onIdTokenChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth'
 import { auth, googleProvider, testConnection } from '@/lib/firebase/client'
 import {
+  checkExistingFirebaseAccountRole,
   ensureFirebaseUserDocs,
   fetchPublicCatalogFromFirestore,
   fetchUserScopedFromFirestore,
@@ -14,10 +15,19 @@ import {
 } from '@/lib/firebase/repository'
 import type { User } from '@/lib/types'
 
+export class AccountRoleConflictError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AccountRoleConflictError'
+  }
+}
+
 interface FirebaseContextValue {
   firebaseUser: FirebaseUser | null
   authReady: boolean
-  signInWithGoogle: (intendedRole?: 'student' | 'tutor') => Promise<{ user: User; isAdminEmail: boolean }>
+  signInWithGoogle: (
+    intendedRole?: 'student' | 'tutor',
+  ) => Promise<{ user: User; isAdminEmail: boolean; hasTutorApplication: boolean }>
   signOutFirebase: () => Promise<void>
   syncNowToFirestore: () => Promise<void>
   refreshFromFirestore: () => Promise<User | null>
@@ -113,7 +123,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       const errData = (await sessionRes.json().catch(() => ({}))) as { error?: string }
       throw new Error(errData.error || 'Unable to establish authenticated session.')
     }
-    const sessionData = (await sessionRes.json()) as { user: User; isAdminEmail: boolean }
+    const sessionData = (await sessionRes.json()) as {
+      user: User
+      isAdminEmail: boolean
+      hasTutorApplication?: boolean
+    }
 
     const exportRes = await nativeFetch('/api/sync/export', {
       method: 'GET',
@@ -183,6 +197,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return {
       user: hydratedUser || sessionData.user,
       isAdminEmail: sessionData.isAdminEmail,
+      hasTutorApplication: Boolean(
+        sessionData.hasTutorApplication ||
+          hydratedUser?.roles.includes('tutor') ||
+          (scoped.tutorApplications && scoped.tutorApplications.length > 0),
+      ),
     }
   }, [])
 
@@ -215,8 +234,37 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       popupAuthInFlightRef.current = true
       try {
         const cred = await signInWithPopup(auth, googleProvider)
+        const isAdminEmail = cred.user.email?.toLowerCase() === 'nexustech8601@gmail.com'
+
+        if (!isAdminEmail && (intendedRole === 'student' || intendedRole === 'tutor')) {
+          const existing = await checkExistingFirebaseAccountRole(cred.user.uid)
+          if (existing.exists && !existing.roles.includes('admin')) {
+            if (intendedRole === 'tutor' && !existing.hasTutorRecord) {
+              syncedUidRef.current = null
+              await signOut(auth).catch(() => {})
+              throw new AccountRoleConflictError(
+                'This Google email is already registered as a student account. Student and tutor accounts must use separate email addresses.',
+              )
+            }
+            if (intendedRole === 'student' && existing.hasTutorRecord) {
+              syncedUidRef.current = null
+              await signOut(auth).catch(() => {})
+              throw new AccountRoleConflictError(
+                'This Google email is already registered as a tutor account. Student and tutor accounts must use separate email addresses.',
+              )
+            }
+          }
+        }
+
         syncedUidRef.current = cred.user.uid
-        return await hydrateForUser(cred.user, intendedRole)
+        try {
+          return await hydrateForUser(cred.user, intendedRole)
+        } catch (err) {
+          syncedUidRef.current = null
+          lastSyncedTokenRef.current = null
+          await signOut(auth).catch(() => {})
+          throw err
+        }
       } finally {
         popupAuthInFlightRef.current = false
       }

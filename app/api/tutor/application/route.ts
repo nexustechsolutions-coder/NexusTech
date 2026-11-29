@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthenticatedUser, upsertTutorApplication } from '@/lib/server/domain'
+import { getStore } from '@/lib/server/store'
 
 const docSchema = z.object({
   kind: z.enum(['national_id', 'passport', 'certificate', 'transcript', 'cv', 'tsc', 'good_conduct', 'other']),
@@ -36,6 +37,23 @@ const draftSchema = z.object({
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Please sign in to continue your application.' }, { status: 401 })
+
+  const store = getStore()
+  const isTutorEligible =
+    user.roles.includes('admin') ||
+    user.roles.includes('tutor') ||
+    store.tutorApplications.some((a) => a.userId === user.id) ||
+    store.tutorProfiles.some((t) => t.userId === user.id)
+
+  if (!isTutorEligible) {
+    return NextResponse.json(
+      {
+        error:
+          'Student accounts cannot be used for tutor verification. Please register a dedicated tutor account with a separate email address.',
+      },
+      { status: 403 },
+    )
+  }
 
   try {
     const body = await req.json()

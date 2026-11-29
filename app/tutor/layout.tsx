@@ -14,6 +14,10 @@ export default async function TutorLayout({ children }: { children: React.ReactN
 
   const store = getStore()
   const hasApp = store.tutorApplications.some((a) => a.userId === user.id)
+  const hasTutorProfile = store.tutorProfiles.some((t) => t.userId === user.id)
+  if (!user.roles.includes('admin') && !user.roles.includes('tutor') && !hasApp && !hasTutorProfile) {
+    redirect('/student/dashboard')
+  }
   const notifications = store.notifications.filter((n) => n.userId === user.id)
 
   return (
@@ -22,7 +26,6 @@ export default async function TutorLayout({ children }: { children: React.ReactN
       userName={user.fullName}
       userEmail={user.email}
       userRoles={user.roles}
-      hasTutorApplication={hasApp}
       notifications={notifications}
     >
       <TutorPortalSync />

@@ -43,9 +43,11 @@ export async function POST(req: NextRequest) {
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))
     return res
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to create student account.'
+    const isConflict = message.includes('already exists') || message.includes('already registered')
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unable to create student account.' },
-      { status: 400 },
+      { error: message },
+      { status: isConflict ? 409 : 400 },
     )
   }
 }

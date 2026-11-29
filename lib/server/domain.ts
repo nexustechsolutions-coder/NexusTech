@@ -99,27 +99,39 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
       if (!user && payload.email) {
         const emailLower = payload.email.trim().toLowerCase()
         const isBootstrappedAdmin = emailLower === 'nexustech8601@gmail.com'
-        const roles: AppRole[] =
+        const rawRoles: AppRole[] =
           payload.roles && payload.roles.length > 0
             ? payload.roles
             : [isBootstrappedAdmin ? 'admin' : payload.activeRole]
+        const roles: AppRole[] =
+          !isBootstrappedAdmin && !rawRoles.includes('admin') && rawRoles.includes('tutor')
+            ? ['tutor']
+            : rawRoles
+        const activeRole: AppRole =
+          !isBootstrappedAdmin && !roles.includes('admin') && roles.includes('tutor')
+            ? 'tutor'
+            : payload.activeRole
         user = {
           id: payload.userId,
           email: emailLower,
           fullName: payload.fullName || emailLower.split('@')[0] || 'Nexus User',
           ...(payload.phone ? { phone: payload.phone } : {}),
           roles,
-          activeRole: payload.activeRole,
+          activeRole,
           emailVerified: true,
           isSuspended: false,
           createdAt: new Date().toISOString(),
         }
         store.users.push(user)
-        if (roles.includes('student') && !store.studentProfiles.some((s) => s.userId === user!.id)) {
+        if (
+          roles.includes('student') &&
+          payload.intendedRole !== 'tutor' &&
+          !store.studentProfiles.some((s) => s.userId === user!.id)
+        ) {
           store.studentProfiles.push({
             userId: user.id,
-            educationLevel: payload.intendedRole === 'tutor' ? 'Professional' : 'Senior School',
-            learningInterests: payload.primarySubject ? [payload.primarySubject] : ['Mathematics'],
+            educationLevel: 'Senior School',
+            learningInterests: ['Mathematics'],
             isMinor: false,
           })
         }
@@ -153,6 +165,13 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         }
         persistStore()
       }
+      if (user && !user.roles.includes('admin') && user.roles.includes('tutor')) {
+        if (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor') {
+          user.roles = ['tutor']
+          user.activeRole = 'tutor'
+          persistStore()
+        }
+      }
       if (user && !user.isSuspended) return user
     }
   }
@@ -180,6 +199,11 @@ export function switchUserActiveRole(userId: string, targetRole: AppRole): User 
   const user = store.users.find((u) => u.id === userId)
   if (!user) throw new Error('Account not found.')
   if (user.isSuspended) throw new Error('This account has been suspended.')
+  if (!user.roles.includes('admin') && targetRole !== user.activeRole) {
+    throw new Error(
+      'Student and tutor accounts are strictly separated. Please use a separate email address to access the other portal.',
+    )
+  }
   if (!user.roles.includes(targetRole)) {
     throw new Error(`You do not have ${targetRole} portal access yet.`)
   }
@@ -203,8 +227,18 @@ export function registerStudentAccount(params: {
 }): User {
   const store = getStore()
   const email = params.email.trim().toLowerCase()
-  if (store.users.some((u) => u.email.toLowerCase() === email)) {
-    throw new Error('An account with this email already exists.')
+  const existingUser = store.users.find((u) => u.email.toLowerCase() === email)
+  if (existingUser) {
+    const isTutorAccount =
+      existingUser.roles.includes('tutor') ||
+      store.tutorApplications.some((a) => a.userId === existingUser.id) ||
+      store.tutorProfiles.some((t) => t.userId === existingUser.id)
+    if (isTutorAccount) {
+      throw new Error(
+        'This email is already registered as a tutor account. Student and tutor accounts must use separate email addresses.',
+      )
+    }
+    throw new Error('A student account with this email already exists. Please sign in instead.')
   }
   if (params.isMinor && !params.guardianConsent) {
     throw new Error('Guardian consent is required for learners under 18.')
@@ -269,8 +303,20 @@ export function registerTutorApplicantAccount(params: {
 }): User {
   const store = getStore()
   const email = params.email.trim().toLowerCase()
-  if (store.users.some((u) => u.email.toLowerCase() === email)) {
-    throw new Error('An account with this email already exists. Please sign in to continue your tutor application.')
+  const existingUser = store.users.find((u) => u.email.toLowerCase() === email)
+  if (existingUser) {
+    const isTutorAccount =
+      existingUser.roles.includes('tutor') ||
+      store.tutorApplications.some((a) => a.userId === existingUser.id) ||
+      store.tutorProfiles.some((t) => t.userId === existingUser.id)
+    if (isTutorAccount) {
+      throw new Error(
+        'A tutor account with this email already exists. Please sign in to continue your verification application.',
+      )
+    }
+    throw new Error(
+      'This email is already registered as a student account. Student and tutor accounts must use separate email addresses.',
+    )
   }
   const userId = uuid('usr')
   const user: User = {
@@ -287,12 +333,6 @@ export function registerTutorApplicantAccount(params: {
     createdAt: new Date().toISOString(),
   }
   store.users.push(user)
-  store.studentProfiles.push({
-    userId,
-    educationLevel: 'Professional',
-    learningInterests: params.primarySubject ? [params.primarySubject] : ['Mathematics'],
-    isMinor: false,
-  })
 
   store.tutorApplications.push({
     id: uuid('app'),
@@ -564,7 +604,7 @@ export function reviewTutorApplication(params: {
   if (params.status === 'approved') {
     const applicant = store.users.find((u) => u.id === app.userId)
     if (applicant) {
-      if (!applicant.roles.includes('tutor')) applicant.roles.push('tutor')
+      applicant.roles = applicant.roles.includes('admin') ? ['admin', 'tutor'] : ['tutor']
       applicant.activeRole = 'tutor'
     }
     const existingTutor = store.tutorProfiles.find((t) => t.userId === app.userId)
@@ -1939,9 +1979,20 @@ export function upsertFirebaseUser(params: {
   const email = params.email.trim().toLowerCase()
   const isBootstrappedAdmin = email === 'nexustech8601@gmail.com'
 
-  let user = store.users.find(
+  const matchedByAuthOrEmail = store.users.find(
     (u) => u.firebaseUid === params.uid || u.id === params.uid || u.email.toLowerCase() === email,
   )
+  if (
+    matchedByAuthOrEmail &&
+    params.linkFromUserId &&
+    matchedByAuthOrEmail.id !== params.linkFromUserId
+  ) {
+    throw new Error(
+      'This Google account is already registered to another account. Please connect a different Google account.',
+    )
+  }
+
+  let user = matchedByAuthOrEmail
   if (!user && !isBootstrappedAdmin && params.linkFromUserId) {
     user = store.users.find(
       (u) => u.id === params.linkFromUserId && u.id.startsWith('usr-') && !u.roles.includes('admin'),
@@ -1952,6 +2003,24 @@ export function upsertFirebaseUser(params: {
     if (user.isSuspended) {
       throw new Error('This account has been suspended. Please contact support.')
     }
+
+    if (!isBootstrappedAdmin) {
+      const hasTutorApp = store.tutorApplications.some((a) => a.userId === user!.id)
+      const hasTutorProfile = store.tutorProfiles.some((t) => t.userId === user!.id)
+      const isExistingTutor = user.roles.includes('tutor') || hasTutorApp || hasTutorProfile
+
+      if (params.intendedRole === 'tutor' && !isExistingTutor) {
+        throw new Error(
+          'This email is already registered as a student account. Student and tutor accounts must use separate email addresses.',
+        )
+      }
+      if (params.intendedRole === 'student' && isExistingTutor) {
+        throw new Error(
+          'This email is already registered as a tutor account. Student and tutor accounts must use separate email addresses.',
+        )
+      }
+    }
+
     // If a local password-created account links Google for the first time, align userId to Firebase UID
     // so Firestore security rules (request.auth.uid == userId) work cleanly for all scoped records.
     if (!isBootstrappedAdmin && user.id.startsWith('usr-') && user.id !== params.uid) {
@@ -1997,35 +2066,13 @@ export function upsertFirebaseUser(params: {
     if (isBootstrappedAdmin && !user.roles.includes('admin')) {
       user.roles = [...user.roles, 'admin']
       user.activeRole = 'admin'
-    }
-    if (
-      !isBootstrappedAdmin &&
-      params.intendedRole === 'tutor' &&
-      !user.roles.includes('tutor') &&
-      !store.tutorApplications.some((a) => a.userId === user!.id)
-    ) {
-      store.tutorApplications.push({
-        id: uuid('app'),
-        userId: user.id,
-        fullLegalName: user.fullName,
-        email: user.email,
-        phone: user.phone || '',
-        residentialAddress: '',
-        idNumber: '',
-        teachingType: 'Academic School',
-        teachesMinors: false,
-        experienceYears: 0,
-        qualificationsSummary: '',
-        referencesSummary: '',
-        subjects: [],
-        levels: [],
-        status: 'draft',
-        documents: [],
-        identityVerified: false,
-        qualificationsVerified: false,
-        safeguardingVerified: false,
-        createdAt: new Date().toISOString(),
-      })
+    } else if (!user.roles.includes('admin')) {
+      const hasVerifiedProfile = store.tutorProfiles.some((t) => t.userId === user!.id && t.verified && !t.suspended)
+      const hasApprovedApp = store.tutorApplications.some((a) => a.userId === user!.id && a.status === 'approved')
+      if (user.roles.includes('tutor') || hasVerifiedProfile || hasApprovedApp) {
+        user.roles = ['tutor']
+        user.activeRole = 'tutor'
+      }
     }
     persistStore()
     return user
@@ -2054,13 +2101,6 @@ export function upsertFirebaseUser(params: {
   store.users.push(user)
 
   if (!isBootstrappedAdmin) {
-    store.studentProfiles.push({
-      userId,
-      educationLevel: 'Senior School',
-      learningInterests: ['Mathematics'],
-      isMinor: false,
-    })
-
     if (params.intendedRole === 'tutor') {
       store.tutorApplications.push({
         id: uuid('app'),
@@ -2083,6 +2123,13 @@ export function upsertFirebaseUser(params: {
         qualificationsVerified: false,
         safeguardingVerified: false,
         createdAt: new Date().toISOString(),
+      })
+    } else {
+      store.studentProfiles.push({
+        userId,
+        educationLevel: 'Senior School',
+        learningInterests: ['Mathematics'],
+        isMinor: false,
       })
     }
   }
@@ -2250,19 +2297,16 @@ export function hydrateStoreFromFirestore(params: {
       mergeRecordsById(store.tutorApplications, apps)
     }
 
-    // Ensure tutor role is restored if hydrated tutor profile or approved application confirms verified tutor status
+    // Ensure tutor role is restored cleanly and never leaves legacy 'student' role on non-admin tutor accounts
     const hasVerifiedTutorProfile = store.tutorProfiles.some(
       (t) => t.userId === uid && t.verified && !t.suspended,
     )
     const hasApprovedApplication = store.tutorApplications.some(
       (a) => a.userId === uid && a.status === 'approved',
     )
-    if ((hasVerifiedTutorProfile || hasApprovedApplication) && !params.user.roles.includes('tutor')) {
-      params.user.roles = [...params.user.roles, 'tutor']
-      const pubRoles = (p.userPublic as Partial<User> | undefined)?.roles
-      if (!params.user.roles.includes('admin') && (!Array.isArray(pubRoles) || !pubRoles.includes('tutor'))) {
-        params.user.activeRole = 'tutor'
-      }
+    if (!isAdmin && (hasVerifiedTutorProfile || hasApprovedApplication || params.user.roles.includes('tutor'))) {
+      params.user.roles = ['tutor']
+      params.user.activeRole = 'tutor'
     }
 
     if (Array.isArray(p.enrollments)) {

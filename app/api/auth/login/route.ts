@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSessionCookieHeader, checkRateLimit, sanitizeUser, signSessionToken } from '@/lib/server/auth'
 import { authenticateUser, getAuthenticatedUser } from '@/lib/server/domain'
+import { getStore } from '@/lib/server/store'
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -10,8 +11,10 @@ const loginSchema = z.object({
 
 export async function GET(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
+  const store = getStore()
   return NextResponse.json({
     user: user ? sanitizeUser(user) : null,
+    hasTutorApplication: user ? store.tutorApplications.some((a) => a.userId === user.id) : false,
   })
 }
 
@@ -28,12 +31,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Please enter a valid email and password.' }, { status: 400 })
     }
     const user = authenticateUser(parsed.data.email, parsed.data.password)
+    const store = getStore()
+    const hasTutorApplication = store.tutorApplications.some((a) => a.userId === user.id)
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
+      phone: user.phone,
       roles: user.roles,
     })
-    const res = NextResponse.json({ user: sanitizeUser(user), token })
+    const res = NextResponse.json({ user: sanitizeUser(user), hasTutorApplication, token })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))
     return res
   } catch (err) {

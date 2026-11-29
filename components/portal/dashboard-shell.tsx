@@ -140,7 +140,6 @@ export function DashboardShell({
   userName,
   userEmail,
   userRoles = [],
-  hasTutorApplication = false,
   notifications: initialNotifications,
   children,
 }: {
@@ -148,7 +147,6 @@ export function DashboardShell({
   userName: string
   userEmail: string
   userRoles?: AppRole[]
-  hasTutorApplication?: boolean
   notifications: NotificationItem[]
   children: React.ReactNode
 }) {
@@ -259,28 +257,6 @@ export function DashboardShell({
         </ul>
       </nav>
       <div className="flex flex-col gap-1 border-t p-3">
-        {userRoles.includes('tutor') && role !== 'tutor' && (
-          <button
-            type="button"
-            disabled={switchingRole}
-            onClick={() => handleSwitchRole('tutor')}
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-brand-royal hover:bg-muted"
-          >
-            <GraduationCap className="size-4 shrink-0" aria-hidden="true" />
-            Switch to Tutor Portal
-          </button>
-        )}
-        {userRoles.includes('student') && role !== 'student' && (
-          <button
-            type="button"
-            disabled={switchingRole}
-            onClick={() => handleSwitchRole('student')}
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-brand-royal hover:bg-muted"
-          >
-            <BookOpen className="size-4 shrink-0" aria-hidden="true" />
-            Switch to Student Portal
-          </button>
-        )}
         {userRoles.includes('admin') && role !== 'admin' && (
           <button
             type="button"
@@ -291,16 +267,6 @@ export function DashboardShell({
             <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
             Switch to Admin Console
           </button>
-        )}
-        {role === 'student' && !userRoles.includes('tutor') && (
-          <Link
-            href="/tutor/application"
-            onClick={() => setSidebarOpen(false)}
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-brand-royal hover:bg-muted"
-          >
-            <UserCheck className="size-4 shrink-0" aria-hidden="true" />
-            {hasTutorApplication ? 'Tutor Application' : 'Apply as Tutor'}
-          </Link>
         )}
         <Link
           href="/explore"

@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
     const token = signSessionToken(updated.id, updated.activeRole, undefined, {
       email: updated.email,
       fullName: updated.fullName,
+      phone: updated.phone,
       roles: updated.roles,
     })
 

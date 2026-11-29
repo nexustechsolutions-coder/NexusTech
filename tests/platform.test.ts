@@ -652,30 +652,114 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(restored.activeRole, 'student')
   })
 
-  it('18. Existing student applying as tutor saves partial draft and validates full submission', async () => {
+  it('18. Strict email separation blocks cross-role student/tutor signup while supporting tutor drafts', async () => {
     const store = resetStoreForTests()
     const student = upsertFirebaseUser({
-      uid: 'fb-tutor-applicant-1',
+      uid: 'fb-student-only-1',
       email: 'existing.learner@example.com',
       fullName: 'Grace Njoki',
       intendedRole: 'student',
     })
     assert.equal(store.tutorApplications.length, 0)
 
-    // Signing in again with intendedRole='tutor' creates draft application for existing user
-    upsertFirebaseUser({
+    // Existing Google student CANNOT sign up as a tutor with the same email
+    assert.throws(
+      () =>
+        upsertFirebaseUser({
+          uid: 'fb-student-only-1',
+          email: 'existing.learner@example.com',
+          fullName: 'Grace Njoki',
+          intendedRole: 'tutor',
+        }),
+      /separate email addresses/i,
+    )
+
+    // Existing student email CANNOT register as a tutor via /api/auth/register/tutor
+    const conflictTutorReq = new NextRequest('http://localhost:3000/api/auth/register/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Grace Njoki',
+        email: 'existing.learner@example.com',
+        phone: '+254712345678',
+        password: 'Password123!',
+        teachingType: 'Academic School',
+        primarySubject: 'Mathematics',
+      }),
+    })
+    const conflictTutorRes = await registerTutorPost(conflictTutorReq)
+    assert.equal(conflictTutorRes.status, 409)
+    const conflictTutorJson = (await conflictTutorRes.json()) as { error: string }
+    assert.match(conflictTutorJson.error, /separate email addresses/i)
+
+    // Pure student account CANNOT submit a tutor application on /api/tutor/application
+    const blockedStudentAppReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', student.id, 'student', {
+      fullLegalName: 'Grace Njoki',
+      email: student.email,
+      phone: '+254712345678',
+      submitNow: false,
+    })
+    const blockedStudentAppRes = await tutorAppPost(blockedStudentAppReq)
+    assert.equal(blockedStudentAppRes.status, 403)
+
+    // Dedicated tutor account with a separate email gets a draft application cleanly
+    const tutorApplicant = upsertFirebaseUser({
       uid: 'fb-tutor-applicant-1',
-      email: 'existing.learner@example.com',
-      fullName: 'Grace Njoki',
+      email: 'dedicated.tutor@example.com',
+      fullName: 'Grace Tutor',
       intendedRole: 'tutor',
     })
     assert.equal(store.tutorApplications.length, 1)
     assert.equal(store.tutorApplications[0]!.status, 'draft')
 
-    // Saving partial draft via /api/tutor/application succeeds without requiring all fields
-    const draftReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', student.id, 'student', {
-      fullLegalName: 'Grace Njoki',
-      email: student.email,
+    // Existing tutor email CANNOT register as a student via Google or /api/auth/register/student
+    assert.throws(
+      () =>
+        upsertFirebaseUser({
+          uid: 'fb-tutor-applicant-1',
+          email: 'dedicated.tutor@example.com',
+          fullName: 'Grace Tutor',
+          intendedRole: 'student',
+        }),
+      /separate email addresses/i,
+    )
+    const conflictStudentReq = new NextRequest('http://localhost:3000/api/auth/register/student', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Grace Tutor',
+        email: 'dedicated.tutor@example.com',
+        password: 'Password123!',
+      }),
+    })
+    const conflictStudentRes = await registerStudentPost(conflictStudentReq)
+    assert.equal(conflictStudentRes.status, 409)
+    const conflictStudentJson = (await conflictStudentRes.json()) as { error: string }
+    assert.match(conflictStudentJson.error, /separate email addresses/i)
+
+    // Local tutor applicant linking an existing student Google account is blocked
+    const localTutor = registerAccount({
+      fullName: 'Local Tutor',
+      email: 'local.tutor@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    assert.throws(
+      () =>
+        upsertFirebaseUser({
+          uid: 'fb-student-only-1',
+          email: 'existing.learner@example.com',
+          fullName: 'Grace Njoki',
+          intendedRole: 'tutor',
+          linkFromUserId: localTutor.id,
+        }),
+      /already registered to another account/i,
+    )
+
+    // Saving partial draft via /api/tutor/application succeeds for tutor applicant
+    const draftReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', tutorApplicant.id, 'student', {
+      fullLegalName: 'Grace Tutor',
+      email: tutorApplicant.email,
       phone: '',
       submitNow: false,
     })
@@ -683,9 +767,9 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(draftRes.status, 200)
 
     // Submitting incomplete application fails with clear human-readable message
-    const badSubmitReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', student.id, 'student', {
-      fullLegalName: 'Grace Njoki',
-      email: student.email,
+    const badSubmitReq = makeAuthedRequest('http://localhost:3000/api/tutor/application', tutorApplicant.id, 'student', {
+      fullLegalName: 'Grace Tutor',
+      email: tutorApplicant.email,
       phone: '',
       submitNow: true,
     })
@@ -695,7 +779,7 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.match(badJson.error, /phone number/i)
   })
 
-  it('19. Admin approval sync & cold-lambda hydration restores tutor role, refreshes session cookie, and allows safe role switching', async () => {
+  it('19. Admin approval sets exclusive tutor role, hydration strips legacy student role, and cross-role switching is blocked', async () => {
     const store = resetStoreForTests()
     const admin = getSeededAdmin(store)
     const applicant = upsertFirebaseUser({
@@ -730,10 +814,14 @@ describe('Nexus E-Learning Critical Workflows', () => {
       initialPlatformPercent: 25,
     })
 
+    // Approved non-admin tutor has ONLY ['tutor'] role (never ['student', 'tutor'])
+    assert.deepEqual(applicant.roles, ['tutor'])
+    assert.equal(applicant.activeRole, 'tutor')
+
     const exported = exportSyncPayloadForUser(admin)
     assert.ok(exported.users?.some((u) => u.id === applicant.id && u.roles.includes('tutor')))
 
-    // Simulate cold lambda where user initially authenticates before hydration
+    // Simulate cold lambda where user initially authenticates before hydration and legacy Firestore userPublic still had ['student', 'tutor']
     resetStoreForTests()
     const coldUser = upsertFirebaseUser({
       uid: 'fb-tutor-uid-99',
@@ -746,7 +834,7 @@ describe('Nexus E-Learning Critical Workflows', () => {
       userPublic: {
         uid: 'fb-tutor-uid-99',
         roles: ['student', 'tutor'],
-        activeRole: 'tutor',
+        activeRole: 'student',
         isSuspended: false,
       },
       tutorProfiles: exported.tutorProfiles,
@@ -756,25 +844,23 @@ describe('Nexus E-Learning Critical Workflows', () => {
     const hydrateRes = await hydratePost(hydrateReq)
     assert.equal(hydrateRes.status, 200)
     const hydrateBody = (await hydrateRes.json()) as { user: { roles: string[]; activeRole: string } }
-    assert.ok(hydrateBody.user.roles.includes('tutor'))
+    assert.deepEqual(hydrateBody.user.roles, ['tutor'])
     assert.equal(hydrateBody.user.activeRole, 'tutor')
 
     const setCookie = hydrateRes.headers.get('set-cookie') || ''
     const cookieToken = setCookie.split(';')[0]?.replace('nexus_session=', '') || ''
     const decodedCookie = verifySessionToken(cookieToken)
-    assert.ok(decodedCookie?.roles?.includes('tutor'))
+    assert.deepEqual(decodedCookie?.roles, ['tutor'])
     assert.equal(decodedCookie?.activeRole, 'tutor')
 
-    // Multi-role user can switch between tutor and student, but cannot escalate to admin
+    // Approved tutor CANNOT switch to student portal or escalate to admin
     const switchStudentReq = makeAuthedRequest('http://localhost:3000/api/auth/switch-role', coldUser.id, 'tutor', {
       role: 'student',
     })
     const switchStudentRes = await switchRolePost(switchStudentReq)
-    assert.equal(switchStudentRes.status, 200)
-    const switchBody = (await switchStudentRes.json()) as { user: { activeRole: string } }
-    assert.equal(switchBody.user.activeRole, 'student')
+    assert.equal(switchStudentRes.status, 403)
 
-    const escalateReq = makeAuthedRequest('http://localhost:3000/api/auth/switch-role', coldUser.id, 'student', {
+    const escalateReq = makeAuthedRequest('http://localhost:3000/api/auth/switch-role', coldUser.id, 'tutor', {
       role: 'admin',
     })
     const escalateRes = await switchRolePost(escalateReq)

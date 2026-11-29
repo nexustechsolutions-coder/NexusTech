@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react'
-import { useFirebase } from '@/components/firebase/firebase-provider'
+import { AccountRoleConflictError, useFirebase } from '@/components/firebase/firebase-provider'
 import { Button } from '@/components/ui/button'
 
 function getFriendlyGoogleAuthMessage(err: unknown): string | null {
@@ -34,16 +34,30 @@ function getFriendlyGoogleAuthMessage(err: unknown): string | null {
   if (code === 'auth/network-request-failed' || message.includes('network-request-failed')) {
     return 'Unable to reach the sign-in service. Check your internet connection and try again.'
   }
+  if (
+    err instanceof AccountRoleConflictError ||
+    message.includes('already registered') ||
+    message.includes('separate email') ||
+    message.includes('suspended')
+  ) {
+    return message
+  }
   console.error('[Auth] Google sign-in error:', err)
   return 'Unable to complete Google sign-in right now. Please try again or use your email and password.'
 }
 
-function resolvePostAuthDestination(role: string, nextUrl?: string): string {
+function resolvePostAuthDestination(
+  role: string,
+  nextUrl?: string,
+  hasTutorApplication?: boolean,
+): string {
+  const isPendingTutor = Boolean(hasTutorApplication) && role !== 'admin' && role !== 'tutor'
   if (
     nextUrl &&
     nextUrl.startsWith('/') &&
     !nextUrl.startsWith('//') &&
     (!nextUrl.startsWith('/admin') || role === 'admin') &&
+    (!nextUrl.startsWith('/student') || (!isPendingTutor && role !== 'tutor')) &&
     (!nextUrl.startsWith('/tutor') ||
       nextUrl.startsWith('/tutor/application') ||
       role === 'tutor' ||
@@ -53,6 +67,7 @@ function resolvePostAuthDestination(role: string, nextUrl?: string): string {
   }
   if (role === 'admin') return '/admin/dashboard'
   if (role === 'tutor') return '/tutor/dashboard'
+  if (isPendingTutor) return '/tutor/application'
   return '/student/dashboard'
 }
 
@@ -68,8 +83,8 @@ export function LoginForm({
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
-  function navigateAfterAuth(role: string) {
-    window.location.assign(resolvePostAuthDestination(role, nextUrl))
+  function navigateAfterAuth(role: string, hasTutorApplication = false) {
+    window.location.assign(resolvePostAuthDestination(role, nextUrl, hasTutorApplication))
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -88,7 +103,7 @@ export function LoginForm({
         setLoading(false)
         return
       }
-      navigateAfterAuth(data.user?.activeRole || 'student')
+      navigateAfterAuth(data.user?.activeRole || 'student', Boolean(data.hasTutorApplication))
     } catch {
       setError('Unable to sign in right now. Please check your connection and try again.')
       setLoading(false)
@@ -99,8 +114,8 @@ export function LoginForm({
     setError('')
     setLoading(true)
     try {
-      const { user } = await signInWithGoogle()
-      navigateAfterAuth(user.activeRole)
+      const { user, hasTutorApplication } = await signInWithGoogle()
+      navigateAfterAuth(user.activeRole, hasTutorApplication)
     } catch (err) {
       const friendly = getFriendlyGoogleAuthMessage(err)
       if (friendly) setError(friendly)

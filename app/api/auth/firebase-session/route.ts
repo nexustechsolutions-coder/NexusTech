@@ -10,6 +10,7 @@ import {
 } from '@/lib/server/auth'
 import { upsertFirebaseUser } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
+import { getStore } from '@/lib/server/store'
 
 const BodySchema = z
   .object({
@@ -52,6 +53,9 @@ export async function POST(req: NextRequest) {
       linkFromUserId,
     })
 
+    const store = getStore()
+    const hasTutorApplication = store.tutorApplications.some((a) => a.userId === user.id)
+
     const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
@@ -61,14 +65,18 @@ export async function POST(req: NextRequest) {
     const res = NextResponse.json({
       user: sanitizeUser(user),
       isAdminEmail: decoded.email === 'nexustech8601@gmail.com',
+      hasTutorApplication,
     })
     res.headers.append('Set-Cookie', buildSessionCookieHeader(sessionToken, req))
     res.headers.append('Set-Cookie', buildFirebaseTokenCookieHeader(idToken, req))
     return res
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to verify Google session.'
+    const isConflict =
+      message.includes('separate email') || message.includes('already registered')
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unable to verify Google session.' },
-      { status: 401 },
+      { error: message },
+      { status: isConflict ? 409 : 401 },
     )
   }
 }

@@ -20,7 +20,7 @@ import {
   Trash2,
   Video,
 } from 'lucide-react'
-import { useFirebase } from '@/components/firebase/firebase-provider'
+import { AccountRoleConflictError, useFirebase } from '@/components/firebase/firebase-provider'
 import { LiveClassroomModal, SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
 import { formatDateShort, formatDateTime, formatKes, formatKesMinor } from '@/lib/format'
@@ -81,6 +81,13 @@ function getFriendlyGoogleLinkError(err: unknown): string | null {
   }
   if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
     return 'Google linking is unavailable on this preview link. Open our main site to link your Google account.'
+  }
+  if (
+    err instanceof AccountRoleConflictError ||
+    message.includes('already registered') ||
+    message.includes('separate email')
+  ) {
+    return message
   }
   return 'Unable to connect Google right now. Please try again.'
 }
@@ -444,9 +451,6 @@ export function TutorApplicationClient({
             <Button type="button" variant="outline" onClick={() => setEditingSubmitted(true)}>
               Update Submitted Details
             </Button>
-            <Link href="/student/dashboard" className="inline-flex items-center rounded-lg border bg-card px-4 py-2 text-sm font-medium hover:bg-muted">
-              Return to Student Portal
-            </Link>
           </div>
         </div>
       )}

@@ -169,6 +169,30 @@ async function safeUpsertDoc(
   }
 }
 
+export async function checkExistingFirebaseAccountRole(uid: string): Promise<{
+  exists: boolean
+  roles: User['roles']
+  hasTutorRecord: boolean
+}> {
+  const cleanUid = clampId(uid)
+  const [userSnap, apps, profiles] = await Promise.all([
+    safeGetDoc(['users', cleanUid]),
+    safeListQuery('tutorApplications', where('userId', '==', cleanUid)),
+    safeListQuery('tutorProfiles', where('userId', '==', cleanUid)),
+  ])
+
+  const userData = userSnap.exists() ? normalizeDocData(userSnap.data()) : undefined
+  const roles = Array.isArray(userData?.roles) ? (userData.roles as User['roles']) : []
+  const hasTutorRecord =
+    roles.includes('tutor') || apps.length > 0 || profiles.length > 0
+
+  return {
+    exists: userSnap.exists() || apps.length > 0 || profiles.length > 0,
+    roles,
+    hasTutorRecord,
+  }
+}
+
 export async function ensureFirebaseUserDocs(params: {
   uid: string
   user: User
