@@ -11,12 +11,14 @@ export default async function TutorRegisterPage() {
   const user = await getAuthenticatedUser()
   if (user) {
     const store = getStore()
-    if (user.activeRole === 'admin' && user.roles.includes('admin')) redirect('/admin/dashboard')
+    if (user.roles.includes('admin') && user.activeRole !== 'tutor') redirect('/admin/dashboard')
     if (isVerifiedTutorAccount(user, store)) redirect('/tutor/dashboard')
+    const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
     const hasTutorRecord =
-      store.tutorApplications.some((a) => a.userId === user.id) ||
-      store.tutorProfiles.some((t) => t.userId === user.id) ||
-      user.roles.includes('tutor')
+      store.tutorApplications.some((a) => userIds.has(a.userId)) ||
+      store.tutorProfiles.some((t) => userIds.has(t.userId)) ||
+      user.roles.includes('tutor') ||
+      user.activeRole === 'tutor'
     redirect(hasTutorRecord ? '/tutor/application' : '/student/dashboard')
   }
 

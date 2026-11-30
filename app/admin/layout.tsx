@@ -12,17 +12,19 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     redirect('/login?next=/admin/dashboard')
   }
   const store = getStore()
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
   if (!user.roles.includes('admin')) {
     if (isVerifiedTutorAccount(user, store)) {
       redirect('/tutor/dashboard')
     }
     const hasTutorRecord =
       user.roles.includes('tutor') ||
-      store.tutorApplications.some((a) => a.userId === user.id) ||
-      store.tutorProfiles.some((t) => t.userId === user.id)
+      user.activeRole === 'tutor' ||
+      store.tutorApplications.some((a) => userIds.has(a.userId)) ||
+      store.tutorProfiles.some((t) => userIds.has(t.userId))
     redirect(hasTutorRecord ? '/tutor/application' : '/student/dashboard')
   }
-  const notifications = store.notifications.filter((n) => n.userId === user.id)
+  const notifications = store.notifications.filter((n) => userIds.has(n.userId))
 
   return (
     <DashboardShell

@@ -15,7 +15,8 @@ export default async function TutorDashboardPage() {
   if (!isVerifiedTutorAccount(user, store)) {
     redirect('/tutor/application')
   }
-  const tutor = store.tutorProfiles.find((t) => t.userId === user.id)
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
+  const tutor = store.tutorProfiles.find((t) => userIds.has(t.userId))
   if (!tutor || !tutor.verified) {
     redirect('/tutor/application')
   }

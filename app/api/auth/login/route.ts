@@ -18,11 +18,15 @@ export async function GET(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   const store = getStore()
   const isVerifiedTutor = user ? isVerifiedTutorAccount(user, store) : false
+  const userIds = user ? new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])]) : null
   return NextResponse.json({
     user: user ? sanitizeUser(user) : null,
-    hasTutorApplication: user
-      ? store.tutorApplications.some((a) => a.userId === user.id) || (user.roles.includes('tutor') && !isVerifiedTutor)
-      : false,
+    hasTutorApplication: Boolean(
+      user &&
+        userIds &&
+        (store.tutorApplications.some((a) => userIds.has(a.userId)) ||
+          ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor)),
+    ),
     isVerifiedTutor,
   })
 }
@@ -40,9 +44,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Please enter a valid email and password.' }, { status: 400 })
     }
     const user = authenticateUser(parsed.data.email, parsed.data.password)
-    const tutorApp = getTutorApplicationForUser(user.id)
+    const tutorApp = getTutorApplicationForUser(user.id, user.firebaseUid)
     const isVerifiedTutor = isVerifiedTutorAccount(user)
-    const hasTutorApplication = Boolean(tutorApp || (user.roles.includes('tutor') && !isVerifiedTutor))
+    const hasTutorApplication = Boolean(
+      tutorApp || ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor),
+    )
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,

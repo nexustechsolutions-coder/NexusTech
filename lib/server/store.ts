@@ -73,10 +73,24 @@ export interface PlatformStore {
 }
 
 const LIVE_STORE_VERSION = 2
-const STATE_FILE = path.join('/tmp', 'nexus-elearning-state.json')
+const LIVE_STATE_FILE = path.join('/tmp', 'nexus-elearning-state.json')
+const TEST_STATE_FILE = path.join('/tmp', 'nexus-elearning-test-state.json')
 
 declare global {
   var __nexusStore: PlatformStore | undefined
+  var __nexusTestStoreMode: boolean | undefined
+}
+
+function getStateFilePath(): string {
+  if (
+    globalThis.__nexusTestStoreMode ||
+    process.env.NODE_ENV === 'test' ||
+    process.execArgv.some((arg) => arg.includes('--test')) ||
+    process.argv.some((arg) => arg.includes('.test.'))
+  ) {
+    return TEST_STATE_FILE
+  }
+  return LIVE_STATE_FILE
 }
 
 export function createSeedStore(): PlatformStore {
@@ -197,8 +211,9 @@ export function getStore(): PlatformStore {
     return globalThis.__nexusStore
   }
   try {
-    if (fs.existsSync(STATE_FILE)) {
-      const raw = fs.readFileSync(STATE_FILE, 'utf8')
+    const stateFile = getStateFilePath()
+    if (fs.existsSync(stateFile)) {
+      const raw = fs.readFileSync(stateFile, 'utf8')
       const parsed = JSON.parse(raw) as PlatformStore
       if (isLiveStoreValid(parsed)) {
         globalThis.__nexusStore = parsed
@@ -216,13 +231,14 @@ export function getStore(): PlatformStore {
 export function persistStore(): void {
   if (!globalThis.__nexusStore) return
   try {
-    fs.writeFileSync(STATE_FILE, JSON.stringify(globalThis.__nexusStore), 'utf8')
+    fs.writeFileSync(getStateFilePath(), JSON.stringify(globalThis.__nexusStore), 'utf8')
   } catch {
     // Ignore filesystem persistence failure in restricted environments
   }
 }
 
 export function resetStoreForTests(): PlatformStore {
+  globalThis.__nexusTestStoreMode = true
   globalThis.__nexusStore = createSeedStore()
   persistStore()
   return globalThis.__nexusStore

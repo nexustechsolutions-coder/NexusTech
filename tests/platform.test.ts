@@ -1668,4 +1668,144 @@ describe('Nexus E-Learning Critical Workflows', () => {
     )
     assert.equal(allowedCourseRes.status, 201)
   })
+
+  it('27. Verified tutors across all tutor roles/UIDs unlock cleanly and test store stays isolated', () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+
+    // 1. Multi-role verified tutor with stale activeRole='student' must still pass isVerifiedTutorAccount()
+    const multiRoleUser = registerAccount({
+      fullName: 'Grace Muthoni',
+      email: 'grace.multirole@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    const multiApp = upsertTutorApplication(multiRoleUser.id, {
+      fullLegalName: 'Grace Muthoni',
+      email: multiRoleUser.email,
+      phone: '+254711223344',
+      residentialAddress: 'Kilimani, Nairobi',
+      idNumber: '31223344',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 4,
+      qualificationsSummary: 'BEd Science',
+      referencesSummary: 'Principal Ochieng',
+      subjects: ['Physics'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+    reviewTutorApplication({
+      applicationId: multiApp.id,
+      admin,
+      status: 'approved',
+      reviewerNotes: 'Verified',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+    })
+
+    // Simulate legacy multi-role shape ['student', 'tutor'] with activeRole: 'student'
+    multiRoleUser.roles = ['student', 'tutor']
+    multiRoleUser.activeRole = 'student'
+    assert.equal(isVerifiedTutorAccount(multiRoleUser, store), true)
+
+    // 2. Approved tutor whose tutorProfile only synced under firebaseUid (or application arrived first on cold start)
+    const coldTutor = upsertFirebaseUser({
+      uid: 'fb-cold-verified-1',
+      email: 'cold.verified@example.com',
+      fullName: 'Cold Verified Tutor',
+      intendedRole: 'tutor',
+    })
+    const coldApp = getTutorApplicationForUser(coldTutor.id)!
+    hydrateStoreFromFirestore({
+      user: coldTutor,
+      payload: {
+        userPublic: {
+          uid: 'fb-cold-verified-1',
+          roles: ['tutor'],
+          activeRole: 'tutor',
+          isSuspended: false,
+        },
+        tutorApplications: [
+          {
+            id: coldApp.id,
+            userId: coldTutor.id,
+            fullLegalName: 'Cold Verified Tutor',
+            email: coldTutor.email,
+            subjects: ['Mathematics'],
+            levels: ['Senior School'],
+            status: 'approved',
+            identityVerified: true,
+            qualificationsVerified: true,
+            safeguardingVerified: true,
+          },
+        ],
+        tutorProfiles: [],
+      },
+    })
+
+    assert.equal(isVerifiedTutorAccount(coldTutor, store), true)
+    assert.ok(store.tutorProfiles.some((t) => t.userId === coldTutor.id && t.verified))
+
+    // 3. Verified tutor with roles=['admin', 'tutor'] and verified profile under firebaseUid + stale draft still unlocks
+    multiRoleUser.roles = ['admin', 'tutor']
+    multiRoleUser.activeRole = 'tutor'
+    assert.equal(isVerifiedTutorAccount(multiRoleUser, store), true)
+
+    const linkedTutor = registerAccount({
+      fullName: 'Linked Firebase Tutor',
+      email: 'linked.fb@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    linkedTutor.firebaseUid = 'fb-linked-uid-999'
+    linkedTutor.roles = ['student']
+    linkedTutor.activeRole = 'tutor'
+    store.tutorProfiles.push({
+      userId: 'fb-linked-uid-999',
+      slug: 'linked-firebase-tutor',
+      name: 'Linked Firebase Tutor',
+      title: 'Science Educator',
+      verified: true,
+      suspended: false,
+      subjects: ['Biology'],
+      levels: ['Senior School'],
+      bio: 'Verified via Google UID',
+      methodology: 'Interactive labs',
+      qualifications: ['BEd Biology'],
+      experienceYears: 6,
+      rating: 5,
+      reviewCount: 0,
+      availability: 'Flexible',
+      joinedAt: '2026-01-01',
+    })
+    // Even with a cold-start draft alongside the verified profile, verified profile still unlocks
+    assert.equal(isVerifiedTutorAccount(linkedTutor, store), true)
+
+    // 4. Unapproved/submitted/rejected tutor remains locked out (isVerifiedTutorAccount === false)
+    const pendingTutor = registerAccount({
+      fullName: 'Pending Tutor',
+      email: 'pending.tutor@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    upsertTutorApplication(pendingTutor.id, {
+      fullLegalName: 'Pending Tutor',
+      email: pendingTutor.email,
+      phone: '+254722111222',
+      residentialAddress: 'Kisumu',
+      idNumber: '33445566',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 3,
+      qualificationsSummary: 'BEd Arts',
+      referencesSummary: 'Principal Ouma',
+      subjects: ['History'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+    assert.equal(isVerifiedTutorAccount(pendingTutor, store), false)
+    assert.equal(fs.existsSync(path.join('/tmp', 'nexus-elearning-test-state.json')), true)
+  })
 })

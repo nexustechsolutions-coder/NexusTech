@@ -109,9 +109,13 @@ function appCompletenessScore(app: TutorApplication): number {
   return score
 }
 
-export function getTutorApplicationForUser(userId: string): TutorApplication | undefined {
+export function getTutorApplicationForUser(
+  userId: string,
+  firebaseUid?: string,
+): TutorApplication | undefined {
   const store = getStore()
-  const candidates = store.tutorApplications.filter((a) => a.userId === userId)
+  const ids = new Set([userId, ...(firebaseUid ? [firebaseUid] : [])])
+  const candidates = store.tutorApplications.filter((a) => ids.has(a.userId))
   if (candidates.length === 0) return undefined
   return [...candidates].sort((a, b) => {
     const rankDiff = (TUTOR_APP_PRIORITY[b.status] ?? 0) - (TUTOR_APP_PRIORITY[a.status] ?? 0)
@@ -125,10 +129,22 @@ export function getTutorApplicationForUser(userId: string): TutorApplication | u
 export function isVerifiedTutorAccount(user: User, store = getStore()): boolean {
   if (user.isSuspended) return false
   if (user.roles.includes('admin')) return true
-  const profile = store.tutorProfiles.find((t) => t.userId === user.id)
-  const application = getTutorApplicationForUser(user.id)
-  if (application && application.status !== 'approved') return false
-  return user.roles.includes('tutor') && Boolean(profile?.verified && !profile.suspended)
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
+  const profile = store.tutorProfiles.find((t) => userIds.has(t.userId))
+  if (profile?.suspended) return false
+  const application = getTutorApplicationForUser(user.id, user.firebaseUid)
+  if (
+    application &&
+    ['submitted', 'under_review', 'info_required', 'rejected'].includes(application.status)
+  ) {
+    return false
+  }
+  const hasApprovedProfile = Boolean(profile?.verified && !profile.suspended)
+  const hasTutorRole = user.roles.includes('tutor') || user.activeRole === 'tutor'
+  if (application && application.status === 'draft' && !hasApprovedProfile) {
+    return false
+  }
+  return (hasTutorRole || hasApprovedProfile) && (hasApprovedProfile || application?.status === 'approved')
 }
 
 export async function getAuthenticatedUser(req?: NextRequest): Promise<User | null> {
@@ -2511,36 +2527,47 @@ export function hydrateStoreFromFirestore(params: {
 
     // Keep tutor identity intact (never demote a tutor into a student portal user);
     // actual Tutor Portal unlock is strictly enforced by isVerifiedTutorAccount().
+    const uidSet = new Set([uid, ...(params.user.firebaseUid ? [params.user.firebaseUid] : [])])
     const hasVerifiedTutorProfile = store.tutorProfiles.some(
-      (t) => t.userId === uid && t.verified && !t.suspended,
+      (t) => uidSet.has(t.userId) && t.verified && !t.suspended,
     )
-    const userApp = getTutorApplicationForUser(uid)
+    const userApp = getTutorApplicationForUser(uid, params.user.firebaseUid)
     const hasApprovedApplication = userApp?.status === 'approved'
-    if (!isAdmin && (hasVerifiedTutorProfile || hasApprovedApplication || params.user.roles.includes('tutor'))) {
+    if (
+      !isAdmin &&
+      (hasVerifiedTutorProfile ||
+        hasApprovedApplication ||
+        params.user.roles.includes('tutor') ||
+        params.user.activeRole === 'tutor')
+    ) {
       params.user.roles = ['tutor']
       params.user.activeRole = 'tutor'
-      if (!hasVerifiedTutorProfile && !hasApprovedApplication && !userApp) {
-        store.tutorApplications.push({
-          id: uuid('app'),
+      if (hasApprovedApplication && userApp && !store.tutorProfiles.some((t) => uidSet.has(t.userId))) {
+        const baseSlug =
+          userApp.fullLegalName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'tutor'
+        store.tutorProfiles.push({
           userId: uid,
-          fullLegalName: params.user.fullName,
-          email: params.user.email,
-          phone: params.user.phone || '',
-          residentialAddress: '',
-          idNumber: '',
-          teachingType: 'Academic School',
-          teachesMinors: false,
-          experienceYears: 0,
-          qualificationsSummary: '',
-          referencesSummary: '',
-          subjects: [],
-          levels: [],
-          status: 'draft',
-          documents: [],
-          identityVerified: false,
-          qualificationsVerified: false,
-          safeguardingVerified: false,
-          createdAt: new Date().toISOString(),
+          slug: `${baseSlug}-${uid.slice(-4).replace(/[^a-zA-Z0-9_-]/g, 't')}`,
+          name: userApp.fullLegalName || params.user.fullName || 'Verified Tutor',
+          title: `${userApp.subjects[0] || 'Subject'} Educator`,
+          verified: true,
+          suspended: false,
+          subjects: userApp.subjects.length ? userApp.subjects : ['Mathematics'],
+          levels: userApp.levels.length ? userApp.levels : ['Senior School'],
+          bio: userApp.qualificationsSummary || 'Verified educator on Nexus E-Learning.',
+          methodology: 'Structured lessons, live Q&A and rubric-guided assessments.',
+          qualifications: userApp.qualificationsSummary
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          experienceYears: userApp.experienceYears,
+          rating: 5.0,
+          reviewCount: 0,
+          availability: 'Flexible',
+          joinedAt: new Date().toISOString().slice(0, 10),
         })
       }
     }

@@ -190,8 +190,19 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       const hasNewerLocalTutorApp = Boolean(
         exportPayload &&
           exportPayload.tutorApplications.some((localApp) => {
-            const remote = scoped.tutorApplications?.find((r) => r.id === localApp.id)
-            if (!remote) return true
+            const isBlankDraft =
+              localApp.status === 'draft' &&
+              !localApp.idNumber?.trim() &&
+              !localApp.residentialAddress?.trim() &&
+              !localApp.qualificationsSummary?.trim() &&
+              (!localApp.documents || localApp.documents.length === 0)
+            if (isBlankDraft && (scoped.tutorApplications?.length || 0) > 0) {
+              return false
+            }
+            const remote =
+              scoped.tutorApplications?.find((r) => r.id === localApp.id) ||
+              scoped.tutorApplications?.[0]
+            if (!remote) return !isBlankDraft
             return (APP_RANK[localApp.status] ?? 0) > (APP_RANK[String(remote.status || 'draft')] ?? 0)
           }),
       )
@@ -404,17 +415,23 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         try {
           const hydrated = await hydrateForUser(fbUser)
           routerRef.current.refresh()
-          if (
-            typeof window !== 'undefined' &&
-            window.location.pathname.startsWith('/student') &&
-            !hydrated.user.roles.includes('admin') &&
-            (hydrated.isVerifiedTutor ||
-              hydrated.hasTutorApplication ||
-              hydrated.user.roles.includes('tutor'))
-          ) {
-            window.location.replace(
-              hydrated.isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application',
-            )
+          if (typeof window !== 'undefined' && !hydrated.user.roles.includes('admin')) {
+            if (
+              window.location.pathname.startsWith('/student') &&
+              (hydrated.isVerifiedTutor ||
+                hydrated.hasTutorApplication ||
+                hydrated.user.roles.includes('tutor') ||
+                hydrated.user.activeRole === 'tutor')
+            ) {
+              window.location.replace(
+                hydrated.isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application',
+              )
+            } else if (
+              window.location.pathname.startsWith('/tutor/application') &&
+              hydrated.isVerifiedTutor
+            ) {
+              window.location.replace('/tutor/dashboard')
+            }
           }
         } catch (err) {
           console.error('Firebase session sync error:', err)

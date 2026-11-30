@@ -15,7 +15,7 @@ export default async function TutorApplicationPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const application = getTutorApplicationForUser(user.id)
+  const application = getTutorApplicationForUser(user.id, user.firebaseUid)
   const isVerifiedTutor = isVerifiedTutorAccount(user, store)
 
   if (isVerifiedTutor && !user.roles.includes('admin')) {

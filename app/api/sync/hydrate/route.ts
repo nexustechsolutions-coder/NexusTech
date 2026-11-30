@@ -28,9 +28,11 @@ export async function POST(req: NextRequest) {
     hydrateStoreFromFirestore({ payload, user })
 
     if (user) {
-      const tutorApp = getTutorApplicationForUser(user.id)
+      const tutorApp = getTutorApplicationForUser(user.id, user.firebaseUid)
       const isVerifiedTutor = isVerifiedTutorAccount(user)
-      const hasTutorApplication = Boolean(tutorApp || (user.roles.includes('tutor') && !isVerifiedTutor))
+      const hasTutorApplication = Boolean(
+        tutorApp || ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor),
+      )
       const refreshedToken = signSessionToken(user.id, user.activeRole, undefined, {
         email: user.email,
         fullName: user.fullName,

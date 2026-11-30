@@ -13,14 +13,22 @@ export default async function TutorLayout({ children }: { children: React.ReactN
   }
 
   const store = getStore()
-  const hasApp = store.tutorApplications.some((a) => a.userId === user.id)
-  const hasTutorProfile = store.tutorProfiles.some((t) => t.userId === user.id)
-  if (!user.roles.includes('admin') && !user.roles.includes('tutor') && !hasApp && !hasTutorProfile) {
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
+  const hasApp = store.tutorApplications.some((a) => userIds.has(a.userId))
+  const hasTutorProfile = store.tutorProfiles.some((t) => userIds.has(t.userId))
+  const isVerifiedTutor = isVerifiedTutorAccount(user, store)
+  if (
+    !user.roles.includes('admin') &&
+    !isVerifiedTutor &&
+    !user.roles.includes('tutor') &&
+    user.activeRole !== 'tutor' &&
+    !hasApp &&
+    !hasTutorProfile
+  ) {
     redirect('/student/dashboard')
   }
 
-  const isVerifiedTutor = isVerifiedTutorAccount(user, store)
-  const notifications = store.notifications.filter((n) => n.userId === user.id)
+  const notifications = store.notifications.filter((n) => userIds.has(n.userId))
 
   if (!isVerifiedTutor) {
     return (

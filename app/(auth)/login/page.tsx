@@ -17,11 +17,13 @@ export default async function LoginPage({
   if (user) {
     const store = getStore()
     const isVerifiedTutor = isVerifiedTutorAccount(user, store)
+    const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
     const hasTutorRecord =
-      store.tutorApplications.some((a) => a.userId === user.id) ||
-      store.tutorProfiles.some((t) => t.userId === user.id) ||
-      user.roles.includes('tutor')
-    const isTutorAccount = !user.roles.includes('admin') && hasTutorRecord
+      store.tutorApplications.some((a) => userIds.has(a.userId)) ||
+      store.tutorProfiles.some((t) => userIds.has(t.userId)) ||
+      user.roles.includes('tutor') ||
+      user.activeRole === 'tutor'
+    const isTutorAccount = !user.roles.includes('admin') && (isVerifiedTutor || hasTutorRecord)
     const safeNext =
       next &&
       next.startsWith('/') &&
@@ -35,7 +37,7 @@ export default async function LoginPage({
         ? next
         : null
     if (safeNext) redirect(safeNext)
-    if (user.activeRole === 'admin' && user.roles.includes('admin')) redirect('/admin/dashboard')
+    if (user.roles.includes('admin') && user.activeRole !== 'tutor') redirect('/admin/dashboard')
     if (isVerifiedTutor) redirect('/tutor/dashboard')
     if (isTutorAccount) redirect('/tutor/application')
     redirect('/student/dashboard')

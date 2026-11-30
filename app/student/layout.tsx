@@ -12,10 +12,15 @@ export default async function StudentLayout({ children }: { children: React.Reac
   }
   refreshSubscriptionExpiries()
   const store = getStore()
-  const hasApp = store.tutorApplications.some((a) => a.userId === user.id)
-  const hasTutorProfile = store.tutorProfiles.some((t) => t.userId === user.id)
-  if (!user.roles.includes('admin') && (user.roles.includes('tutor') || hasApp || hasTutorProfile)) {
-    redirect(isVerifiedTutorAccount(user, store) ? '/tutor/dashboard' : '/tutor/application')
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
+  const hasApp = store.tutorApplications.some((a) => userIds.has(a.userId))
+  const hasTutorProfile = store.tutorProfiles.some((t) => userIds.has(t.userId))
+  const isVerifiedTutor = isVerifiedTutorAccount(user, store)
+  if (
+    !user.roles.includes('admin') &&
+    (isVerifiedTutor || user.roles.includes('tutor') || user.activeRole === 'tutor' || hasApp || hasTutorProfile)
+  ) {
+    redirect(isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application')
   }
   const notifications = store.notifications.filter((n) => n.userId === user.id)
 
