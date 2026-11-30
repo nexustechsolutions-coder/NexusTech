@@ -1,14 +1,17 @@
 import { redirect } from 'next/navigation'
 import { TutorAssessmentsClient } from '@/components/portal/tutor-client'
 import { isAiConfigured } from '@/lib/integrations/ai'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
+
+export const dynamic = 'force-dynamic'
 
 export default async function TutorAssessmentsPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const courses = store.courses.filter((c) => c.tutorId === user.id)
   const assessments = store.assessments.filter((a) => a.tutorId === user.id)
 

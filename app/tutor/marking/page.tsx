@@ -1,14 +1,17 @@
 import { redirect } from 'next/navigation'
 import { TutorMarkingClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 import type { Assessment, Question } from '@/lib/types'
+
+export const dynamic = 'force-dynamic'
 
 export default async function TutorMarkingPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const myAssessments = store.assessments.filter((a) => a.tutorId === user.id)
   const assessmentsById: Record<string, Assessment> = {}
   for (const a of myAssessments) assessmentsById[a.id] = a

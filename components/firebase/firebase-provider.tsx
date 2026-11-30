@@ -173,13 +173,26 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         })
       }
 
-      // If this user has a newly created local tutor application not yet saved in Firestore,
-      // write it to Firestore right away before hydrating so Firestore stays the source of truth.
-      if (
+      const APP_RANK: Record<string, number> = {
+        draft: 1,
+        info_required: 2,
+        rejected: 2,
+        submitted: 3,
+        under_review: 4,
+        approved: 5,
+      }
+      const hasNewerLocalTutorApp = Boolean(
         exportPayload &&
-        exportPayload.tutorApplications.length > 0 &&
-        (!scoped.tutorApplications || scoped.tutorApplications.length === 0)
-      ) {
+          exportPayload.tutorApplications.some((localApp) => {
+            const remote = scoped.tutorApplications?.find((r) => r.id === localApp.id)
+            if (!remote) return true
+            return (APP_RANK[localApp.status] ?? 0) > (APP_RANK[String(remote.status || 'draft')] ?? 0)
+          }),
+      )
+
+      // If this user has a newly created or more advanced local tutor application not yet saved in Firestore,
+      // write it to Firestore right away before hydrating so Firestore stays the source of truth.
+      if (exportPayload && hasNewerLocalTutorApp) {
         await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
       }
 
@@ -198,10 +211,16 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         (scoped.conversations && scoped.conversations.length > 0)
 
       const hydratePayload =
-        exportPayload &&
-        exportPayload.tutorApplications.length > 0 &&
-        (!scoped.tutorApplications || scoped.tutorApplications.length === 0)
-          ? { ...scoped, tutorApplications: exportPayload.tutorApplications }
+        exportPayload && hasNewerLocalTutorApp
+          ? {
+              ...scoped,
+              tutorApplications: [
+                ...(scoped.tutorApplications || []).filter(
+                  (r) => !exportPayload.tutorApplications.some((l) => l.id === r.id),
+                ),
+                ...exportPayload.tutorApplications,
+              ],
+            }
           : scoped
 
       let hydratedUser: User | undefined

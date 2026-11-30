@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { hasAnyRole } from '@/lib/server/auth'
-import { addCourseResource, getAuthenticatedUser } from '@/lib/server/domain'
+import { addCourseResource, getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 
 const createSchema = z.object({
@@ -27,8 +27,8 @@ const toggleSchema = z.object({
 
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['tutor', 'admin'])) {
-    return NextResponse.json({ error: 'Tutor access required.' }, { status: 403 })
+  if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user!)) {
+    return NextResponse.json({ error: 'Verified tutor access required.' }, { status: 403 })
   }
   try {
     const body = await req.json()
@@ -48,8 +48,8 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['tutor', 'admin'])) {
-    return NextResponse.json({ error: 'Tutor access required.' }, { status: 403 })
+  if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user!)) {
+    return NextResponse.json({ error: 'Verified tutor access required.' }, { status: 403 })
   }
   const body = await req.json()
   const parsed = toggleSchema.safeParse(body)

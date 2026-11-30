@@ -96,7 +96,6 @@ export const STUDENT_NAV: NavItem[] = [
 
 export const TUTOR_NAV: NavItem[] = [
   { href: '/tutor/dashboard', label: 'Overview', icon: 'LayoutDashboard' },
-  { href: '/tutor/application', label: 'Verification Application', icon: 'UserCheck' },
   { href: '/tutor/profile', label: 'Public Profile', icon: 'GraduationCap' },
   { href: '/tutor/courses', label: 'Courses', icon: 'BookOpen' },
   { href: '/tutor/students', label: 'Enrolled Students', icon: 'Users' },
@@ -157,25 +156,9 @@ export function DashboardShell({
   const [notifications, setNotifications] = useState(initialNotifications)
   const [switchingRole, setSwitchingRole] = useState(false)
 
-  const isUnverifiedTutorApplicant = role === 'tutor' && !userRoles.includes('tutor')
-  const navItems =
-    role === 'admin'
-      ? ADMIN_NAV
-      : isUnverifiedTutorApplicant
-        ? TUTOR_NAV.filter((item) =>
-            ['/tutor/application', '/tutor/dashboard', '/tutor/messages', '/tutor/settings'].includes(item.href),
-          )
-        : role === 'tutor'
-          ? TUTOR_NAV
-          : STUDENT_NAV
+  const navItems = role === 'admin' ? ADMIN_NAV : role === 'tutor' ? TUTOR_NAV : STUDENT_NAV
   const roleLabel =
-    role === 'admin'
-      ? 'Administrator Console'
-      : isUnverifiedTutorApplicant
-        ? 'Tutor Onboarding'
-        : role === 'tutor'
-          ? 'Tutor Portal'
-          : 'Student Portal'
+    role === 'admin' ? 'Administrator Console' : role === 'tutor' ? 'Tutor Portal' : 'Student Portal'
   const unreadCount = notifications.filter((n) => !n.readAt).length
 
   async function markAllRead() {
@@ -401,6 +384,147 @@ export function DashboardShell({
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
+    </div>
+  )
+}
+
+export function TutorVerificationShell({
+  userName,
+  userEmail,
+  notifications: initialNotifications,
+  children,
+}: {
+  userName: string
+  userEmail: string
+  notifications: NotificationItem[]
+  children: React.ReactNode
+}) {
+  const pathname = usePathname()
+  const { signOutFirebase } = useFirebase()
+  const [notifOpen, setNotifOpen] = useState(false)
+  const [notifications, setNotifications] = useState(initialNotifications)
+  const unreadCount = notifications.filter((n) => !n.readAt).length
+  const isSupportView = pathname.startsWith('/tutor/messages')
+
+  async function markAllRead() {
+    await fetch('/api/notifications', { method: 'PATCH' })
+    setNotifications((prev) => prev.map((n) => ({ ...n, readAt: n.readAt || new Date().toISOString() })))
+  }
+
+  async function handleLogout() {
+    await signOutFirebase().catch(() => {})
+    await fetch('/api/auth/logout', { method: 'POST' })
+    window.location.assign('/login')
+  }
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-background">
+      <header className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex items-center gap-3">
+            <Logo />
+            <span className="hidden h-5 w-px bg-border sm:inline-block" aria-hidden="true" />
+            <div className="hidden flex-col sm:flex">
+              <span className="text-[11px] font-medium text-muted-foreground">Independent Onboarding</span>
+              <span className="text-xs font-semibold">Educator Verification</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            {isSupportView && (
+              <Link
+                href="/tutor/application"
+                className="rounded-lg border bg-card px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 hover:bg-muted"
+              >
+                Back to Verification
+              </Link>
+            )}
+            <Link
+              href="/explore"
+              className="hidden items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 text-muted-foreground hover:bg-muted hover:text-foreground sm:inline-flex"
+            >
+              <Compass className="size-3.5" aria-hidden="true" />
+              Marketplace
+            </Link>
+            <ThemeToggle />
+            <div className="relative">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="relative size-9"
+                aria-label="Notifications"
+                aria-expanded={notifOpen}
+                onClick={() => setNotifOpen((v) => !v)}
+              >
+                <Bell className="size-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground tabular-nums">
+                    {unreadCount}
+                  </span>
+                )}
+              </Button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 rounded-xl border bg-popover p-3 shadow-lg sm:w-96">
+                  <div className="flex items-center justify-between border-b pb-2">
+                    <span className="text-sm font-semibold">Notifications</span>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllRead}
+                        className="flex items-center gap-1 text-xs font-medium text-brand-royal hover:underline"
+                      >
+                        <CheckCheck className="size-3.5" aria-hidden="true" />
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 flex max-h-80 flex-col gap-2 overflow-y-auto">
+                    {notifications.length ? (
+                      notifications.slice(0, 10).map((n) => (
+                        <div
+                          key={n.id}
+                          className={cn(
+                            'flex flex-col gap-1 rounded-lg p-2.5 text-xs',
+                            n.readAt ? 'bg-muted/30 text-muted-foreground' : 'bg-secondary/70 text-foreground',
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold">{n.title}</span>
+                            <span className="text-[10px] text-muted-foreground">
+                              {new Date(n.createdAt).toLocaleDateString('en-KE')}
+                            </span>
+                          </div>
+                          <p className="leading-relaxed text-muted-foreground">{n.body}</p>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="py-6 text-center text-xs text-muted-foreground">No notifications yet.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="hidden text-right md:block">
+              <p className="text-xs font-medium">{userName}</p>
+              <p className="text-[11px] text-muted-foreground">{userEmail}</p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-1.5 whitespace-nowrap shrink-0"
+              onClick={handleLogout}
+            >
+              <LogOut className="size-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Sign out</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 sm:py-8">{children}</main>
     </div>
   )
 }

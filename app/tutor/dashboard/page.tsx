@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { AlertCircle, BookOpen, CalendarClock, ClipboardCheck, Users, Wallet } from 'lucide-react'
 import { formatDateTime, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser, getTutorApplicationForUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -12,22 +12,12 @@ export default async function TutorDashboardPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) {
+    redirect('/tutor/application')
+  }
   const tutor = store.tutorProfiles.find((t) => t.userId === user.id)
-  const application = getTutorApplicationForUser(user.id)
-
   if (!tutor || !tutor.verified) {
-    return (
-      <div className="flex flex-col gap-6 rounded-2xl border bg-card p-8">
-        <h1 className="text-2xl font-bold">Tutor Verification In Progress</h1>
-        <p className="text-sm text-muted-foreground">
-          Application status: <span className="font-semibold capitalize text-foreground">{application?.status.replace('_', ' ') || 'Not started'}</span>.
-          Complete and submit your identity, qualification and safeguarding verification before creating paid courses.
-        </p>
-        <Link href="/tutor/application" className="self-start rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
-          Open Verification Application
-        </Link>
-      </div>
-    )
+    redirect('/tutor/application')
   }
 
   const myCourses = store.courses.filter((c) => c.tutorId === user.id)

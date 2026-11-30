@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { hasAnyRole } from '@/lib/server/auth'
-import { createCourse, getAuthenticatedUser, submitDraftCourseForReview } from '@/lib/server/domain'
+import {
+  createCourse,
+  getAuthenticatedUser,
+  isVerifiedTutorAccount,
+  submitDraftCourseForReview,
+} from '@/lib/server/domain'
 
 const schema = z.object({
   title: z.string().min(3).max(160),
@@ -41,7 +46,7 @@ const schema = z.object({
 
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['tutor', 'admin'])) {
+  if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user!)) {
     return NextResponse.json({ error: 'Verified tutor access required.' }, { status: 403 })
   }
 
@@ -66,7 +71,7 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['tutor', 'admin'])) {
+  if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user!)) {
     return NextResponse.json({ error: 'Verified tutor access required.' }, { status: 403 })
   }
   try {

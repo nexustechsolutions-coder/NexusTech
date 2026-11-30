@@ -7,10 +7,12 @@ import { POST as switchRolePost } from '@/app/api/auth/switch-role/route'
 import { POST as loginPost } from '@/app/api/auth/login/route'
 import { POST as registerStudentPost } from '@/app/api/auth/register/student/route'
 import { POST as registerTutorPost } from '@/app/api/auth/register/tutor/route'
+import fs from 'node:fs'
+import path from 'node:path'
 import { GET as exportGet } from '@/app/api/sync/export/route'
 import { POST as hydratePost } from '@/app/api/sync/hydrate/route'
 import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
-import { PATCH as tutorCoursePatch } from '@/app/api/tutor/courses/route'
+import { PATCH as tutorCoursePatch, POST as tutorCoursePost } from '@/app/api/tutor/courses/route'
 import { calculateCommission } from '@/lib/finance/commission'
 import {
   getRawSessionToken,
@@ -30,6 +32,7 @@ import {
   hasActiveEnrollment,
   hydrateStoreFromFirestore,
   initiateEnrollmentPayment,
+  isVerifiedTutorAccount,
   refreshSubscriptionExpiries,
   registerAccount,
   reviewCourseStatus,
@@ -1430,5 +1433,204 @@ describe('Nexus E-Learning Critical Workflows', () => {
     )
     assert.equal(publishRes.status, 200)
     assert.equal(store.courses.find((c) => c.id === draftCourse.id)?.status, 'published')
+  })
+
+  it('25. Submitted, info_required, rejected, and approved tutor states resist stale Firestore drafts', () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+    const applicant = registerAccount({
+      fullName: 'Daniel Kiprop',
+      email: 'daniel.kiprop@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    const submitted = upsertTutorApplication(applicant.id, {
+      fullLegalName: 'Daniel Kiprop',
+      email: applicant.email,
+      phone: '+254712112233',
+      residentialAddress: 'Eldoret',
+      idNumber: '28112233',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 5,
+      qualificationsSummary: 'BSc Chemistry',
+      referencesSummary: 'Principal Sang',
+      subjects: ['Chemistry'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+    assert.equal(submitted.status, 'submitted')
+
+    reviewTutorApplication({
+      applicationId: submitted.id,
+      admin,
+      status: 'rejected',
+      reviewerNotes: 'Please provide clearer scan.',
+      identityVerified: false,
+      qualificationsVerified: false,
+      safeguardingVerified: false,
+    })
+    assert.equal(getTutorApplicationForUser(applicant.id)?.status, 'rejected')
+
+    // Stale draft from Firestore must not downgrade rejected or approved states
+    hydrateStoreFromFirestore({
+      user: applicant,
+      payload: {
+        tutorApplications: [
+          {
+            id: submitted.id,
+            userId: applicant.id,
+            status: 'draft',
+            fullLegalName: 'Daniel Kiprop',
+            email: applicant.email,
+          },
+        ],
+      },
+    })
+    assert.equal(getTutorApplicationForUser(applicant.id)?.status, 'rejected')
+
+    // Reapply -> submitted -> approved
+    const reapplied = upsertTutorApplication(applicant.id, {
+      fullLegalName: 'Daniel Kiprop',
+      email: applicant.email,
+      phone: '+254712112233',
+      residentialAddress: 'Eldoret',
+      idNumber: '28112233',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 5,
+      qualificationsSummary: 'BSc Chemistry, University of Eldoret',
+      referencesSummary: 'Principal Sang',
+      subjects: ['Chemistry'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+    assert.equal(reapplied.status, 'submitted')
+
+    reviewTutorApplication({
+      applicationId: reapplied.id,
+      admin,
+      status: 'approved',
+      reviewerNotes: 'Verified',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+    })
+    assert.equal(getTutorApplicationForUser(applicant.id)?.status, 'approved')
+    assert.deepEqual(applicant.roles, ['tutor'])
+  })
+
+  it('26. Verification Application is removed from TUTOR_NAV and unapproved accounts cannot unlock Tutor features even with stale roles', async () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+
+    // 1. TUTOR_NAV must never expose /tutor/application as a Tutor Portal tab
+    const shellSource = fs.readFileSync(path.join(process.cwd(), 'components/portal/dashboard-shell.tsx'), 'utf8')
+    const tutorNavBlock = shellSource.match(/export const TUTOR_NAV:[\s\S]*?\]/)?.[0] || ''
+    assert.ok(tutorNavBlock.length > 0)
+    assert.equal(tutorNavBlock.includes('/tutor/application'), false)
+
+    // 2. Unapproved applicant with dirty/stale userPublic.roles=['tutor'] from Firestore stays locked out of Tutor features
+    const dirtyApplicant = upsertFirebaseUser({
+      uid: 'fb-dirty-amani-1',
+      email: 'amani.dirty@example.com',
+      fullName: 'Amani',
+      intendedRole: 'tutor',
+    })
+    const draftApp = getTutorApplicationForUser(dirtyApplicant.id)!
+    assert.equal(draftApp.status, 'draft')
+
+    hydrateStoreFromFirestore({
+      user: dirtyApplicant,
+      payload: {
+        userPublic: {
+          uid: 'fb-dirty-amani-1',
+          roles: ['tutor'],
+          activeRole: 'tutor',
+          isSuspended: false,
+        },
+        tutorProfiles: [],
+        tutorApplications: [
+          {
+            id: draftApp.id,
+            userId: dirtyApplicant.id,
+            status: 'draft',
+            fullLegalName: 'Amani',
+            email: dirtyApplicant.email,
+          },
+        ],
+      },
+    })
+
+    // Dirty 'tutor' role is stripped cleanly back to pre-portal state until Admin approves
+    assert.deepEqual(dirtyApplicant.roles, ['student'])
+    assert.equal(isVerifiedTutorAccount(dirtyApplicant, store), false)
+
+    // Unverified applicant is blocked (403) from Tutor Portal APIs like creating courses
+    const blockedCourseRes = await tutorCoursePost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/courses', dirtyApplicant.id, 'tutor', {
+        title: 'Blocked Draft Course',
+        subject: 'Mathematics',
+        level: 'Senior School',
+        summary: 'Should not be creatable before admin verification approval.',
+        methodology: 'Worked drills',
+        objectives: ['Algebra'],
+        assessmentApproach: 'Quiz',
+        liveClassesPerWeek: 1,
+        modules: [{ title: 'Mod 1', lessons: [{ title: 'Lesson 1', isPreview: true }] }],
+        plans: [{ label: 'Monthly', durationDays: 30, priceKes: 1500 }],
+        submitForReview: false,
+      }),
+    )
+    assert.equal(blockedCourseRes.status, 403)
+
+    // 3. Submit verification and obtain Admin approval -> Tutor Portal features unlock
+    upsertTutorApplication(dirtyApplicant.id, {
+      fullLegalName: 'Amani Wanjiru',
+      email: dirtyApplicant.email,
+      phone: '+254702813154',
+      residentialAddress: 'Nairobi, Kenya',
+      idNumber: '29112233',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 2,
+      qualificationsSummary: 'BEd Mathematics',
+      referencesSummary: 'Principal Kamau',
+      subjects: ['Mathematics'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+    assert.equal(isVerifiedTutorAccount(dirtyApplicant, store), false)
+
+    reviewTutorApplication({
+      applicationId: draftApp.id,
+      admin,
+      status: 'approved',
+      reviewerNotes: 'Verified',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+      initialPlatformPercent: 20,
+    })
+
+    assert.equal(isVerifiedTutorAccount(dirtyApplicant, store), true)
+    assert.deepEqual(dirtyApplicant.roles, ['tutor'])
+
+    const allowedCourseRes = await tutorCoursePost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/courses', dirtyApplicant.id, 'tutor', {
+        title: 'Unlocked Calculus Course',
+        subject: 'Mathematics',
+        level: 'Senior School',
+        summary: 'Accessible after administrator verification approval.',
+        methodology: 'Worked drills and live Q&A',
+        objectives: ['Master limits'],
+        assessmentApproach: 'Weekly timed quizzes and assignments',
+        liveClassesPerWeek: 2,
+        modules: [{ title: 'Mod 1', lessons: [{ title: 'Lesson 1', isPreview: true }] }],
+        plans: [{ label: 'Monthly', durationDays: 30, priceKes: 1500 }],
+        submitForReview: false,
+      }),
+    )
+    assert.equal(allowedCourseRes.status, 201)
   })
 })

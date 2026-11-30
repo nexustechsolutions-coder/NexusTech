@@ -1,14 +1,17 @@
 import { redirect } from 'next/navigation'
 import { TutorContentClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
+
+export const dynamic = 'force-dynamic'
 
 export default async function TutorContentPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const courses = store.courses.filter((c) => c.tutorId === user.id)
   const courseIds = new Set(courses.map((c) => c.id))
   const resources = store.courseResources.filter((r) => courseIds.has(r.courseId))

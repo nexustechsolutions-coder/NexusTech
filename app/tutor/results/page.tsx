@@ -1,13 +1,16 @@
 import { redirect } from 'next/navigation'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
+
+export const dynamic = 'force-dynamic'
 
 export default async function TutorResultsPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const myAssessments = store.assessments.filter((a) => a.tutorId === user.id)
   const myAsmIds = new Set(myAssessments.map((a) => a.id))
   const published = store.assessmentAttempts.filter(

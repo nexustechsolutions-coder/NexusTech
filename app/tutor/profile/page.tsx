@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { TutorProfileEditorClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -10,6 +10,7 @@ export default async function TutorProfilePage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const profile = store.tutorProfiles.find((t) => t.userId === user.id)
   if (!profile) redirect('/tutor/application')
 

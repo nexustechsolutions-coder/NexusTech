@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { hasAnyRole } from '@/lib/server/auth'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 
 const schema = z.object({
@@ -17,7 +17,7 @@ const schema = z.object({
 
 export async function PATCH(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['tutor', 'admin'])) {
+  if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user!)) {
     return NextResponse.json({ error: 'Verified tutor role required.' }, { status: 403 })
   }
 

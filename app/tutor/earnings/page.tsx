@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { TutorEarningsClient } from '@/components/portal/tutor-client'
 import { formatDateShort, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -11,6 +11,7 @@ export default async function TutorEarningsPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const agreements = store.commissionAgreements.filter((a) => a.tutorId === user.id)
   const earnings = store.tutorEarnings.filter((e) => e.tutorId === user.id)
   const payouts = store.payoutBatches.flatMap((b) =>

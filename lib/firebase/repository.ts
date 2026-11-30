@@ -506,34 +506,50 @@ export async function syncExportedSnapshotToFirestore(
 
     for (const tp of payload.tutorProfiles) {
       const id = clampId(tp.userId)
-      await safeUpsertDoc(['tutorProfiles', id], (createdAtVal, isCreate) => {
-        const base = toFirestoreTutorProfile(tp, serverTimestamp(), isCreate)
-        return isCreate ? base : { ...base, createdAt: createdAtVal }
-      })
+      try {
+        await safeUpsertDoc(['tutorProfiles', id], (createdAtVal, isCreate) => {
+          const base = toFirestoreTutorProfile(tp, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal tutorProfile sync warning:', err)
+      }
     }
 
     for (const ag of payload.commissionAgreements) {
       const id = clampId(ag.id)
-      await safeUpsertDoc(['commissionAgreements', id], (createdAtVal, isCreate) => {
-        const base = toFirestoreCommissionAgreement(ag, serverTimestamp(), isCreate)
-        return isCreate ? base : { ...base, createdAt: createdAtVal }
-      })
+      try {
+        await safeUpsertDoc(['commissionAgreements', id], (createdAtVal, isCreate) => {
+          const base = toFirestoreCommissionAgreement(ag, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal commissionAgreement sync warning:', err)
+      }
     }
 
     for (const cert of payload.certificates) {
       const id = clampId(cert.id)
-      await safeUpsertDoc(['certificates', id], (createdAtVal, isCreate) => {
-        const base = toFirestoreCertificate(cert, serverTimestamp(), isCreate)
-        return isCreate ? base : { ...base, createdAt: createdAtVal }
-      })
+      try {
+        await safeUpsertDoc(['certificates', id], (createdAtVal, isCreate) => {
+          const base = toFirestoreCertificate(cert, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal certificate sync warning:', err)
+      }
     }
 
     for (const earning of payload.tutorEarnings) {
       const id = clampId(earning.id)
-      await safeUpsertDoc(['tutorEarnings', id], (createdAtVal, isCreate) => {
-        const base = toFirestoreTutorEarning(earning, serverTimestamp(), isCreate)
-        return isCreate ? base : { ...base, createdAt: createdAtVal }
-      })
+      try {
+        await safeUpsertDoc(['tutorEarnings', id], (createdAtVal, isCreate) => {
+          const base = toFirestoreTutorEarning(earning, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal tutorEarning sync warning:', err)
+      }
     }
 
     for (const u of payload.users || []) {
@@ -585,6 +601,9 @@ export async function syncExportedSnapshotToFirestore(
           try {
             await setDoc(doc(db, 'tutorProfiles', uid), {
               ...base,
+              slug: existingData.slug ?? base.slug,
+              name: existingData.name ?? base.name,
+              experienceYears: existingData.experienceYears ?? base.experienceYears,
               verified: existingData.verified,
               suspended: existingData.suspended,
               rating: existingData.rating,
@@ -592,7 +611,7 @@ export async function syncExportedSnapshotToFirestore(
               createdAt: existingData.createdAt,
             })
           } catch (error) {
-            handleFirestoreError(error, OperationType.UPDATE, `tutorProfiles/${uid}`)
+            console.warn('Non-fatal own tutorProfile sync warning:', error)
           }
         }
       }
@@ -697,7 +716,7 @@ export async function syncExportedSnapshotToFirestore(
     let existingData: Record<string, unknown> | undefined
     if (!isAdminUser) {
       existingData = existingUserApps?.get(aid)
-      if (existingData && !['draft', 'info_required'].includes(String(existingData.status))) {
+      if (existingData && !['draft', 'info_required', 'rejected'].includes(String(existingData.status))) {
         continue
       }
       if (!['draft', 'submitted'].includes(app.status)) continue

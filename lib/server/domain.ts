@@ -122,6 +122,15 @@ export function getTutorApplicationForUser(userId: string): TutorApplication | u
   })[0]
 }
 
+export function isVerifiedTutorAccount(user: User, store = getStore()): boolean {
+  if (user.isSuspended) return false
+  if (user.roles.includes('admin')) return true
+  const profile = store.tutorProfiles.find((t) => t.userId === user.id)
+  const application = getTutorApplicationForUser(user.id)
+  if (application && application.status !== 'approved') return false
+  return user.roles.includes('tutor') && Boolean(profile?.verified && !profile.suspended)
+}
+
 export async function getAuthenticatedUser(req?: NextRequest): Promise<User | null> {
   const token = await getRawSessionToken(req)
   if (token) {
@@ -240,8 +249,26 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           persistStore()
         }
       }
-      if (user && !user.roles.includes('admin') && user.roles.includes('tutor')) {
-        if (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor') {
+      if (user && !user.roles.includes('admin')) {
+        const hasVerifiedProfile = store.tutorProfiles.some(
+          (t) => t.userId === user!.id && t.verified && !t.suspended,
+        )
+        const userApp = getTutorApplicationForUser(user.id)
+        const hasApprovedApp = userApp?.status === 'approved'
+        if (hasVerifiedProfile || hasApprovedApp) {
+          if (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor') {
+            user.roles = ['tutor']
+            user.activeRole = 'tutor'
+            persistStore()
+          }
+        } else if (userApp && user.roles.includes('tutor')) {
+          user.roles = ['student']
+          user.activeRole = 'student'
+          persistStore()
+        } else if (
+          user.roles.includes('tutor') &&
+          (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor')
+        ) {
           user.roles = ['tutor']
           user.activeRole = 'tutor'
           persistStore()
@@ -2201,8 +2228,15 @@ export function upsertFirebaseUser(params: {
       user.activeRole = 'admin'
     } else if (!user.roles.includes('admin')) {
       const hasVerifiedProfile = store.tutorProfiles.some((t) => t.userId === user!.id && t.verified && !t.suspended)
-      const hasApprovedApp = store.tutorApplications.some((a) => a.userId === user!.id && a.status === 'approved')
-      if (user.roles.includes('tutor') || hasVerifiedProfile || hasApprovedApp) {
+      const userApp = getTutorApplicationForUser(user!.id)
+      const hasApprovedApp = userApp?.status === 'approved'
+      if (hasVerifiedProfile || hasApprovedApp) {
+        user.roles = ['tutor']
+        user.activeRole = 'tutor'
+      } else if (userApp && user.roles.includes('tutor')) {
+        user.roles = ['student']
+        user.activeRole = 'student'
+      } else if (user.roles.includes('tutor')) {
         user.roles = ['tutor']
         user.activeRole = 'tutor'
       }
@@ -2434,11 +2468,10 @@ export function hydrateStoreFromFirestore(params: {
         if (existingIdx >= 0) {
           const current = store.tutorApplications[existingIdx]
           const incomingStatus = rawApp.status
-          // Never let a stale Firestore 'draft' downgrade an already submitted application unless admin reviewed it
-          const isStaleDraftOverSubmitted =
-            incomingStatus === 'draft' &&
-            (current.status === 'submitted' || current.status === 'under_review' || current.status === 'approved')
-          store.tutorApplications[existingIdx] = isStaleDraftOverSubmitted
+          // Never let a stale Firestore 'draft' downgrade an already submitted or reviewed application
+          const isStaleDraftOverAdvanced =
+            incomingStatus === 'draft' && current.status !== 'draft'
+          store.tutorApplications[existingIdx] = isStaleDraftOverAdvanced
             ? current
             : { ...current, ...rawApp }
         } else {
@@ -2493,16 +2526,25 @@ export function hydrateStoreFromFirestore(params: {
       store.tutorApplications = [...bestByUser.values(), ...anonApps]
     }
 
-    // Ensure tutor role is restored cleanly and never leaves legacy 'student' role on non-admin tutor accounts
+    // Ensure tutor role only unlocks once Admin approves verification or a verified profile exists
     const hasVerifiedTutorProfile = store.tutorProfiles.some(
       (t) => t.userId === uid && t.verified && !t.suspended,
     )
-    const hasApprovedApplication = store.tutorApplications.some(
-      (a) => a.userId === uid && a.status === 'approved',
-    )
-    if (!isAdmin && (hasVerifiedTutorProfile || hasApprovedApplication || params.user.roles.includes('tutor'))) {
-      params.user.roles = ['tutor']
-      params.user.activeRole = 'tutor'
+    const userApp = getTutorApplicationForUser(uid)
+    const hasApprovedApplication = userApp?.status === 'approved'
+    const hasUnapprovedApplication = Boolean(userApp && userApp.status !== 'approved')
+    const hydratedFirestoreUserState = Boolean(p.userPublic || p.tutorProfiles || p.tutorApplications)
+    if (!isAdmin) {
+      if (hasVerifiedTutorProfile || hasApprovedApplication) {
+        params.user.roles = ['tutor']
+        params.user.activeRole = 'tutor'
+      } else if (
+        (hasUnapprovedApplication || hydratedFirestoreUserState) &&
+        params.user.roles.includes('tutor')
+      ) {
+        params.user.roles = ['student']
+        params.user.activeRole = 'student'
+      }
     }
 
     if (Array.isArray(p.enrollments)) {

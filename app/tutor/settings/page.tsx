@@ -1,17 +1,27 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { getAuthenticatedUser, getTutorApplicationForUser } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getTutorApplicationForUser,
+  isVerifiedTutorAccount,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
+
+export const dynamic = 'force-dynamic'
 
 export default async function TutorSettingsPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
 
   const store = getStore()
+  if (!isVerifiedTutorAccount(user, store)) {
+    redirect('/tutor/application')
+  }
   const activeAgreement = store.commissionAgreements.find(
     (a) => a.tutorId === user.id && a.status === 'active',
   )
   const application = getTutorApplicationForUser(user.id)
+  const isVerifiedTutor = true
 
   return (
     <div className="flex max-w-2xl flex-col gap-6">
@@ -34,7 +44,7 @@ export default async function TutorSettingsPage() {
           </div>
           <div>
             <dt className="text-xs text-muted-foreground">Verification Status</dt>
-            <dd className="font-medium capitalize">{application?.status || 'Verified'}</dd>
+            <dd className="font-medium capitalize">{isVerifiedTutor ? 'Approved' : application?.status || 'Verified'}</dd>
           </div>
           <div>
             <dt className="text-xs text-muted-foreground">Active Revenue Split</dt>
@@ -50,9 +60,15 @@ export default async function TutorSettingsPage() {
           <Link href="/tutor/earnings" className="rounded-lg border px-4 py-2 text-xs font-medium hover:bg-muted">
             Commission Agreements
           </Link>
-          <Link href="/tutor/application" className="rounded-lg border px-4 py-2 text-xs font-medium hover:bg-muted">
-            Verification Records
-          </Link>
+          {!isVerifiedTutor ? (
+            <Link href="/tutor/application" className="rounded-lg border px-4 py-2 text-xs font-medium hover:bg-muted">
+              Verification Application
+            </Link>
+          ) : (
+            <Link href="/tutor/dashboard" className="rounded-lg border px-4 py-2 text-xs font-medium hover:bg-muted">
+              Open Tutor Workspace
+            </Link>
+          )}
         </div>
       </div>
     </div>

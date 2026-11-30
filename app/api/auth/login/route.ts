@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSessionCookieHeader, checkRateLimit, sanitizeUser, signSessionToken } from '@/lib/server/auth'
-import { authenticateUser, getAuthenticatedUser, getTutorApplicationForUser } from '@/lib/server/domain'
+import {
+  authenticateUser,
+  getAuthenticatedUser,
+  getTutorApplicationForUser,
+  isVerifiedTutorAccount,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 const loginSchema = z.object({
@@ -15,6 +20,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     user: user ? sanitizeUser(user) : null,
     hasTutorApplication: user ? store.tutorApplications.some((a) => a.userId === user.id) : false,
+    isVerifiedTutor: user ? isVerifiedTutorAccount(user, store) : false,
   })
 }
 

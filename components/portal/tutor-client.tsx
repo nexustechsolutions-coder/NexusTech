@@ -56,7 +56,13 @@ export function TutorPortalSync() {
       return
     }
     lastSyncRef.current = { path: pathname, at: now }
-    void refreshFromFirestore().catch(() => {})
+    void refreshFromFirestore()
+      .then((updatedUser) => {
+        if (pathname.startsWith('/tutor/application') && updatedUser?.roles.includes('tutor')) {
+          window.location.assign('/tutor/dashboard')
+        }
+      })
+      .catch(() => {})
   }, [pathname, authReady, firebaseUser, refreshFromFirestore])
 
   return null
@@ -111,12 +117,14 @@ export function TutorApplicationClient({
   defaultFullName = '',
   defaultEmail = '',
   defaultPhone = '',
+  isVerifiedTutor = false,
 }: {
   application?: TutorApplication
   docTokens: Record<string, string>
   defaultFullName?: string
   defaultEmail?: string
   defaultPhone?: string
+  isVerifiedTutor?: boolean
 }) {
   const router = useRouter()
   const { authReady, firebaseUser, signInWithGoogle, syncNowToFirestore, refreshFromFirestore } = useFirebase()
@@ -154,11 +162,7 @@ export function TutorApplicationClient({
   useEffect(() => {
     if (!initialApp) return
     setApp((prev) => {
-      if (
-        prev &&
-        initialApp.status === 'draft' &&
-        (prev.status === 'submitted' || prev.status === 'under_review' || prev.status === 'approved')
-      ) {
+      if (prev && initialApp.status === 'draft' && prev.status !== 'draft') {
         return prev
       }
       return initialApp
@@ -187,11 +191,16 @@ export function TutorApplicationClient({
     setMsg('')
     try {
       const updatedUser = await refreshFromFirestore()
-      if (updatedUser?.roles.includes('tutor')) {
-        setMsg('Your tutor account has been approved! Open your Tutor Workspace or accept your agreement below.')
-      } else {
-        setMsg('Verification status checked — your application is up to date.')
+      const loginRes = await fetch('/api/auth/login', { cache: 'no-store' }).catch(() => null)
+      const loginData = loginRes?.ok
+        ? ((await loginRes.json().catch(() => ({}))) as { isVerifiedTutor?: boolean })
+        : null
+      if (updatedUser?.roles.includes('tutor') || loginData?.isVerifiedTutor) {
+        window.location.assign('/tutor/dashboard')
+        return
       }
+      router.refresh()
+      setMsg('Verification status checked — your application is up to date.')
     } catch {
       router.refresh()
     } finally {
@@ -320,11 +329,11 @@ export function TutorApplicationClient({
   }
 
   const status = app?.status || 'draft'
-  const isApproved = status === 'approved'
-  const isRejected = status === 'rejected'
-  const isPendingReview = status === 'submitted' || status === 'under_review'
-  const isInfoRequired = status === 'info_required'
-  const showForm = status === 'draft' || isInfoRequired || (isRejected && editingSubmitted)
+  const isApproved = status === 'approved' || isVerifiedTutor
+  const isRejected = !isApproved && status === 'rejected'
+  const isPendingReview = !isApproved && (status === 'submitted' || status === 'under_review')
+  const isInfoRequired = !isApproved && status === 'info_required'
+  const showForm = !isApproved && (status === 'draft' || isInfoRequired || (isRejected && editingSubmitted))
 
   const currentStep = isApproved ? 4 : isPendingReview ? 3 : 2
   const steps = [
@@ -2070,10 +2079,12 @@ export function TutorMessagesClient({
   questions: initialQuestions,
   conversations: initialConvs,
   courseTitlesById,
+  applicantOnlySupport = false,
 }: {
   questions: CourseQuestion[]
   conversations: Conversation[]
   courseTitlesById: Record<string, string>
+  applicantOnlySupport?: boolean
 }) {
   const [questions, setQuestions] = useState(initialQuestions)
   const [convs, setConvs] = useState(initialConvs)
@@ -2135,7 +2146,8 @@ export function TutorMessagesClient({
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className={applicantOnlySupport ? 'flex max-w-2xl flex-col gap-4' : 'grid gap-6 lg:grid-cols-2'}>
+      {!applicantOnlySupport && (
       <div className="flex flex-col gap-4">
         <h2 className="font-semibold">Student Course Q&A</h2>
         {questions.map((q) => (
@@ -2174,6 +2186,7 @@ export function TutorMessagesClient({
           </div>
         ))}
       </div>
+      )}
 
       <div className="flex flex-col gap-4">
         <h2 className="flex items-center gap-2 font-semibold">

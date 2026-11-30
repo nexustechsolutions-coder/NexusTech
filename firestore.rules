@@ -657,7 +657,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (existing().userId == request.auth.uid &&
-           existing().status in ['draft', 'info_required'] &&
+           existing().status in ['draft', 'info_required', 'rejected'] &&
            incoming().status in ['draft', 'submitted'] &&
            incoming().identityVerified == existing().identityVerified &&
            incoming().qualificationsVerified == existing().qualificationsVerified &&

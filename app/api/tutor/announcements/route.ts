@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { hasAnyRole } from '@/lib/server/auth'
-import { getAuthenticatedUser, pushNotification } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount, pushNotification } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 
 const schema = z.object({
@@ -12,8 +12,8 @@ const schema = z.object({
 
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['tutor', 'admin'])) {
-    return NextResponse.json({ error: 'Tutor access required.' }, { status: 403 })
+  if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user!)) {
+    return NextResponse.json({ error: 'Verified tutor access required.' }, { status: 403 })
   }
 
   const raw = await req.json()
