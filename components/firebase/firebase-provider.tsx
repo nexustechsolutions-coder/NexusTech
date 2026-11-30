@@ -35,10 +35,15 @@ interface FirebaseContextValue {
   signInWithGoogle: (
     intendedRole?: 'student' | 'tutor',
     hints?: GoogleSignupHints,
-  ) => Promise<{ user: User; isAdminEmail: boolean; hasTutorApplication: boolean }>
+  ) => Promise<{
+    user: User
+    isAdminEmail: boolean
+    hasTutorApplication: boolean
+    isVerifiedTutor: boolean
+  }>
   signOutFirebase: () => Promise<void>
   syncNowToFirestore: () => Promise<void>
-  refreshFromFirestore: () => Promise<User | null>
+  refreshFromFirestore: () => Promise<(User & { isVerifiedTutor?: boolean }) | null>
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null)
@@ -147,6 +152,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         user: User
         isAdminEmail: boolean
         hasTutorApplication?: boolean
+        isVerifiedTutor?: boolean
       }
 
       const exportRes = await nativeFetch('/api/sync/export', {
@@ -224,6 +230,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           : scoped
 
       let hydratedUser: User | undefined
+      let hydratedHasTutorApplication: boolean | undefined
+      let hydratedIsVerifiedTutor: boolean | undefined
       if (hasScopedDocs) {
         const hydrateRes = await nativeFetch('/api/sync/hydrate', {
           method: 'POST',
@@ -234,29 +242,46 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify(hydratePayload),
         })
         if (hydrateRes.ok) {
-          const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as { user?: User }
+          const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as {
+            user?: User
+            hasTutorApplication?: boolean
+            isVerifiedTutor?: boolean
+          }
           if (hydrateJson.user) hydratedUser = hydrateJson.user
+          if (typeof hydrateJson.hasTutorApplication === 'boolean') {
+            hydratedHasTutorApplication = hydrateJson.hasTutorApplication
+          }
+          if (typeof hydrateJson.isVerifiedTutor === 'boolean') {
+            hydratedIsVerifiedTutor = hydrateJson.isVerifiedTutor
+          }
         }
       } else if (exportPayload) {
         // Persist initial settings/user docs when Firestore has no records yet
         await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
       }
 
+      const resolvedUser = hydratedUser || sessionData.user
+      const isVerifiedTutor = hydratedIsVerifiedTutor ?? sessionData.isVerifiedTutor ?? false
+
       return {
-        user: hydratedUser || sessionData.user,
+        user: resolvedUser,
         isAdminEmail: sessionData.isAdminEmail,
         hasTutorApplication: Boolean(
-          sessionData.hasTutorApplication ||
-            hydratedUser?.roles.includes('tutor') ||
+          hydratedHasTutorApplication ||
+            sessionData.hasTutorApplication ||
+            resolvedUser.roles.includes('tutor') ||
             (exportPayload && exportPayload.tutorApplications.length > 0) ||
             (scoped.tutorApplications && scoped.tutorApplications.length > 0),
         ),
+        isVerifiedTutor,
       }
     },
     [],
   )
 
-  const refreshFromFirestore = useCallback(async (): Promise<User | null> => {
+  const refreshFromFirestore = useCallback(async (): Promise<
+    (User & { isVerifiedTutor?: boolean }) | null
+  > => {
     const fbUser = auth.currentUser
     if (!fbUser || !fbUser.emailVerified) return null
     const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
@@ -271,10 +296,18 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       },
       body: JSON.stringify(scoped),
     })
-    let updatedUser: User | null = null
+    let updatedUser: (User & { isVerifiedTutor?: boolean }) | null = null
     if (hydrateRes.ok) {
-      const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as { user?: User }
-      if (hydrateJson.user) updatedUser = hydrateJson.user
+      const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as {
+        user?: User
+        isVerifiedTutor?: boolean
+      }
+      if (hydrateJson.user) {
+        updatedUser = {
+          ...hydrateJson.user,
+          isVerifiedTutor: Boolean(hydrateJson.isVerifiedTutor),
+        }
+      }
     }
     routerRef.current.refresh()
     return updatedUser
@@ -369,8 +402,20 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       if (syncedUidRef.current !== fbUser.uid) {
         syncedUidRef.current = fbUser.uid
         try {
-          await hydrateForUser(fbUser)
+          const hydrated = await hydrateForUser(fbUser)
           routerRef.current.refresh()
+          if (
+            typeof window !== 'undefined' &&
+            window.location.pathname.startsWith('/student') &&
+            !hydrated.user.roles.includes('admin') &&
+            (hydrated.isVerifiedTutor ||
+              hydrated.hasTutorApplication ||
+              hydrated.user.roles.includes('tutor'))
+          ) {
+            window.location.replace(
+              hydrated.isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application',
+            )
+          }
         } catch (err) {
           console.error('Firebase session sync error:', err)
         }

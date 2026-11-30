@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { AdminPortalSync } from '@/components/portal/admin-client'
 import { DashboardShell } from '@/components/portal/dashboard-shell'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -11,11 +11,17 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!user) {
     redirect('/login?next=/admin/dashboard')
   }
-  if (!user.roles.includes('admin')) {
-    redirect(user.roles.includes('tutor') ? '/tutor/dashboard' : '/student/dashboard')
-  }
-
   const store = getStore()
+  if (!user.roles.includes('admin')) {
+    if (isVerifiedTutorAccount(user, store)) {
+      redirect('/tutor/dashboard')
+    }
+    const hasTutorRecord =
+      user.roles.includes('tutor') ||
+      store.tutorApplications.some((a) => a.userId === user.id) ||
+      store.tutorProfiles.some((t) => t.userId === user.id)
+    redirect(hasTutorRecord ? '/tutor/application' : '/student/dashboard')
+  }
   const notifications = store.notifications.filter((n) => n.userId === user.id)
 
   return (

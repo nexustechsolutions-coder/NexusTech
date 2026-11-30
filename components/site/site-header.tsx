@@ -22,12 +22,13 @@ export type HeaderUser = {
   fullName: string
   activeRole: 'student' | 'tutor' | 'admin'
   hasTutorApplication?: boolean
+  isVerifiedTutor?: boolean
 } | null
 
 function dashboardPath(user: NonNullable<HeaderUser>) {
   if (user.activeRole === 'admin') return '/admin/dashboard'
-  if (user.activeRole === 'tutor') return '/tutor/dashboard'
-  if (user.hasTutorApplication) return '/tutor/application'
+  if (user.isVerifiedTutor) return '/tutor/dashboard'
+  if (user.activeRole === 'tutor' || user.hasTutorApplication) return '/tutor/application'
   return '/student/dashboard'
 }
 
@@ -76,9 +77,9 @@ export function SiteHeader({ currentUser = null }: { currentUser?: HeaderUser })
               >
                 {currentUser.activeRole === 'admin'
                   ? 'Admin Console'
-                  : currentUser.activeRole === 'tutor'
+                  : currentUser.isVerifiedTutor
                     ? 'Tutor Portal'
-                    : currentUser.hasTutorApplication
+                    : currentUser.activeRole === 'tutor' || currentUser.hasTutorApplication
                       ? 'Tutor Application'
                       : 'Student Portal'}
               </Link>

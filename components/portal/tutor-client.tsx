@@ -58,7 +58,7 @@ export function TutorPortalSync() {
     lastSyncRef.current = { path: pathname, at: now }
     void refreshFromFirestore()
       .then((updatedUser) => {
-        if (pathname.startsWith('/tutor/application') && updatedUser?.roles.includes('tutor')) {
+        if (pathname.startsWith('/tutor/application') && updatedUser?.isVerifiedTutor) {
           window.location.assign('/tutor/dashboard')
         }
       })
@@ -195,7 +195,7 @@ export function TutorApplicationClient({
       const loginData = loginRes?.ok
         ? ((await loginRes.json().catch(() => ({}))) as { isVerifiedTutor?: boolean })
         : null
-      if (updatedUser?.roles.includes('tutor') || loginData?.isVerifiedTutor) {
+      if (updatedUser?.isVerifiedTutor || loginData?.isVerifiedTutor) {
         window.location.assign('/tutor/dashboard')
         return
       }
@@ -213,13 +213,13 @@ export function TutorApplicationClient({
     setErr('')
     setMsg('')
     try {
-      const { user } = await signInWithGoogle('tutor', {
+      const { isVerifiedTutor: verifiedAfterLink } = await signInWithGoogle('tutor', {
         fullName: fullLegalName.trim() || undefined,
         phone: phone.trim() || undefined,
         teachingType,
         primarySubject: subjects[0] || undefined,
       })
-      if (user.roles.includes('tutor')) {
+      if (verifiedAfterLink) {
         window.location.assign('/tutor/dashboard')
         return
       }

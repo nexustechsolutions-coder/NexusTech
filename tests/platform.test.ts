@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server'
 import { GET as getFileRoute } from '@/app/api/files/[token]/route'
 import { POST as adminPost } from '@/app/api/admin/route'
 import { POST as switchRolePost } from '@/app/api/auth/switch-role/route'
-import { POST as loginPost } from '@/app/api/auth/login/route'
+import { GET as loginGet, POST as loginPost } from '@/app/api/auth/login/route'
 import { POST as registerStudentPost } from '@/app/api/auth/register/student/route'
 import { POST as registerTutorPost } from '@/app/api/auth/register/tutor/route'
 import fs from 'node:fs'
@@ -1562,9 +1562,38 @@ describe('Nexus E-Learning Critical Workflows', () => {
       },
     })
 
-    // Dirty 'tutor' role is stripped cleanly back to pre-portal state until Admin approves
-    assert.deepEqual(dirtyApplicant.roles, ['student'])
+    // Legacy/dirty tutor identity stays intact (never demoted into 'student' portal) until Admin approves,
+    // while Tutor Portal features stay strictly locked via isVerifiedTutorAccount()
+    assert.deepEqual(dirtyApplicant.roles, ['tutor'])
+    assert.equal(dirtyApplicant.activeRole, 'tutor')
     assert.equal(isVerifiedTutorAccount(dirtyApplicant, store), false)
+
+    // Hydrate & login status APIs must report isVerifiedTutor: false and hasTutorApplication: true
+    // so unapproved tutors go to /tutor/application (never /student/dashboard or /tutor/dashboard)
+    const hydrateCheckRes = await hydratePost(
+      makeAuthedRequest('http://localhost:3000/api/sync/hydrate', dirtyApplicant.id, 'tutor', {
+        userPublic: {
+          uid: 'fb-dirty-amani-1',
+          roles: ['tutor'],
+          activeRole: 'tutor',
+          isSuspended: false,
+        },
+        tutorProfiles: [],
+      }),
+    )
+    assert.equal(hydrateCheckRes.status, 200)
+    const hydrateCheckJson = await hydrateCheckRes.json()
+    assert.deepEqual(hydrateCheckJson.user.roles, ['tutor'])
+    assert.equal(hydrateCheckJson.isVerifiedTutor, false)
+    assert.equal(hydrateCheckJson.hasTutorApplication, true)
+
+    const statusCheckRes = await loginGet(
+      makeAuthedRequest('http://localhost:3000/api/auth/login', dirtyApplicant.id, 'tutor'),
+    )
+    assert.equal(statusCheckRes.status, 200)
+    const statusCheckJson = await statusCheckRes.json()
+    assert.equal(statusCheckJson.isVerifiedTutor, false)
+    assert.equal(statusCheckJson.hasTutorApplication, true)
 
     // Unverified applicant is blocked (403) from Tutor Portal APIs like creating courses
     const blockedCourseRes = await tutorCoursePost(
@@ -1615,6 +1644,12 @@ describe('Nexus E-Learning Critical Workflows', () => {
 
     assert.equal(isVerifiedTutorAccount(dirtyApplicant, store), true)
     assert.deepEqual(dirtyApplicant.roles, ['tutor'])
+
+    const approvedStatusRes = await loginGet(
+      makeAuthedRequest('http://localhost:3000/api/auth/login', dirtyApplicant.id, 'tutor'),
+    )
+    const approvedStatusJson = await approvedStatusRes.json()
+    assert.equal(approvedStatusJson.isVerifiedTutor, true)
 
     const allowedCourseRes = await tutorCoursePost(
       makeAuthedRequest('http://localhost:3000/api/tutor/courses', dirtyApplicant.id, 'tutor', {

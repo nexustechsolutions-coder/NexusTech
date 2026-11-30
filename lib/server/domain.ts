@@ -255,23 +255,12 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         )
         const userApp = getTutorApplicationForUser(user.id)
         const hasApprovedApp = userApp?.status === 'approved'
-        if (hasVerifiedProfile || hasApprovedApp) {
+        if (hasVerifiedProfile || hasApprovedApp || user.roles.includes('tutor')) {
           if (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor') {
             user.roles = ['tutor']
             user.activeRole = 'tutor'
             persistStore()
           }
-        } else if (userApp && user.roles.includes('tutor')) {
-          user.roles = ['student']
-          user.activeRole = 'student'
-          persistStore()
-        } else if (
-          user.roles.includes('tutor') &&
-          (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor')
-        ) {
-          user.roles = ['tutor']
-          user.activeRole = 'tutor'
-          persistStore()
         }
       }
       if (user && !user.isSuspended) return user
@@ -2230,13 +2219,7 @@ export function upsertFirebaseUser(params: {
       const hasVerifiedProfile = store.tutorProfiles.some((t) => t.userId === user!.id && t.verified && !t.suspended)
       const userApp = getTutorApplicationForUser(user!.id)
       const hasApprovedApp = userApp?.status === 'approved'
-      if (hasVerifiedProfile || hasApprovedApp) {
-        user.roles = ['tutor']
-        user.activeRole = 'tutor'
-      } else if (userApp && user.roles.includes('tutor')) {
-        user.roles = ['student']
-        user.activeRole = 'student'
-      } else if (user.roles.includes('tutor')) {
+      if (user.roles.includes('tutor') || hasVerifiedProfile || hasApprovedApp) {
         user.roles = ['tutor']
         user.activeRole = 'tutor'
       }
@@ -2526,24 +2509,39 @@ export function hydrateStoreFromFirestore(params: {
       store.tutorApplications = [...bestByUser.values(), ...anonApps]
     }
 
-    // Ensure tutor role only unlocks once Admin approves verification or a verified profile exists
+    // Keep tutor identity intact (never demote a tutor into a student portal user);
+    // actual Tutor Portal unlock is strictly enforced by isVerifiedTutorAccount().
     const hasVerifiedTutorProfile = store.tutorProfiles.some(
       (t) => t.userId === uid && t.verified && !t.suspended,
     )
     const userApp = getTutorApplicationForUser(uid)
     const hasApprovedApplication = userApp?.status === 'approved'
-    const hasUnapprovedApplication = Boolean(userApp && userApp.status !== 'approved')
-    const hydratedFirestoreUserState = Boolean(p.userPublic || p.tutorProfiles || p.tutorApplications)
-    if (!isAdmin) {
-      if (hasVerifiedTutorProfile || hasApprovedApplication) {
-        params.user.roles = ['tutor']
-        params.user.activeRole = 'tutor'
-      } else if (
-        (hasUnapprovedApplication || hydratedFirestoreUserState) &&
-        params.user.roles.includes('tutor')
-      ) {
-        params.user.roles = ['student']
-        params.user.activeRole = 'student'
+    if (!isAdmin && (hasVerifiedTutorProfile || hasApprovedApplication || params.user.roles.includes('tutor'))) {
+      params.user.roles = ['tutor']
+      params.user.activeRole = 'tutor'
+      if (!hasVerifiedTutorProfile && !hasApprovedApplication && !userApp) {
+        store.tutorApplications.push({
+          id: uuid('app'),
+          userId: uid,
+          fullLegalName: params.user.fullName,
+          email: params.user.email,
+          phone: params.user.phone || '',
+          residentialAddress: '',
+          idNumber: '',
+          teachingType: 'Academic School',
+          teachesMinors: false,
+          experienceYears: 0,
+          qualificationsSummary: '',
+          referencesSummary: '',
+          subjects: [],
+          levels: [],
+          status: 'draft',
+          documents: [],
+          identityVerified: false,
+          qualificationsVerified: false,
+          safeguardingVerified: false,
+          createdAt: new Date().toISOString(),
+        })
       }
     }
 

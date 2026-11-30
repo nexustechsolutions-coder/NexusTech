@@ -4,6 +4,7 @@ import {
   getAuthenticatedUser,
   getTutorApplicationForUser,
   hydrateStoreFromFirestore,
+  isVerifiedTutorAccount,
   upsertFirebaseUser,
 } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
@@ -28,6 +29,8 @@ export async function POST(req: NextRequest) {
 
     if (user) {
       const tutorApp = getTutorApplicationForUser(user.id)
+      const isVerifiedTutor = isVerifiedTutorAccount(user)
+      const hasTutorApplication = Boolean(tutorApp || (user.roles.includes('tutor') && !isVerifiedTutor))
       const refreshedToken = signSessionToken(user.id, user.activeRole, undefined, {
         email: user.email,
         fullName: user.fullName,
@@ -46,7 +49,8 @@ export async function POST(req: NextRequest) {
       const res = NextResponse.json({
         ok: true,
         user: sanitizeUser(user),
-        hasTutorApplication: Boolean(tutorApp),
+        hasTutorApplication,
+        isVerifiedTutor,
       })
       res.headers.set('Set-Cookie', buildSessionCookieHeader(refreshedToken, req))
       return res

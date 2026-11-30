@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { StudentRegisterForm } from '@/components/auth/auth-forms'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const metadata: Metadata = { title: 'Create Student Account' }
@@ -20,10 +20,14 @@ export default async function RegisterPage({
   const user = await getAuthenticatedUser()
   if (user) {
     const store = getStore()
-    const hasTutorApp = store.tutorApplications.some((a) => a.userId === user.id)
+    const isVerifiedTutor = isVerifiedTutorAccount(user, store)
+    const hasTutorRecord =
+      store.tutorApplications.some((a) => a.userId === user.id) ||
+      store.tutorProfiles.some((t) => t.userId === user.id) ||
+      user.roles.includes('tutor')
     if (user.activeRole === 'admin' && user.roles.includes('admin')) redirect('/admin/dashboard')
-    if (user.activeRole === 'tutor' && user.roles.includes('tutor')) redirect('/tutor/dashboard')
-    if (hasTutorApp && !user.roles.includes('admin')) redirect('/tutor/application')
+    if (isVerifiedTutor) redirect('/tutor/dashboard')
+    if (hasTutorRecord) redirect('/tutor/application')
     redirect('/student/dashboard')
   }
 

@@ -17,10 +17,13 @@ const loginSchema = z.object({
 export async function GET(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   const store = getStore()
+  const isVerifiedTutor = user ? isVerifiedTutorAccount(user, store) : false
   return NextResponse.json({
     user: user ? sanitizeUser(user) : null,
-    hasTutorApplication: user ? store.tutorApplications.some((a) => a.userId === user.id) : false,
-    isVerifiedTutor: user ? isVerifiedTutorAccount(user, store) : false,
+    hasTutorApplication: user
+      ? store.tutorApplications.some((a) => a.userId === user.id) || (user.roles.includes('tutor') && !isVerifiedTutor)
+      : false,
+    isVerifiedTutor,
   })
 }
 
@@ -38,7 +41,8 @@ export async function POST(req: NextRequest) {
     }
     const user = authenticateUser(parsed.data.email, parsed.data.password)
     const tutorApp = getTutorApplicationForUser(user.id)
-    const hasTutorApplication = Boolean(tutorApp)
+    const isVerifiedTutor = isVerifiedTutorAccount(user)
+    const hasTutorApplication = Boolean(tutorApp || (user.roles.includes('tutor') && !isVerifiedTutor))
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
@@ -54,7 +58,12 @@ export async function POST(req: NextRequest) {
           }
         : {}),
     })
-    const res = NextResponse.json({ user: sanitizeUser(user), hasTutorApplication, token })
+    const res = NextResponse.json({
+      user: sanitizeUser(user),
+      hasTutorApplication,
+      isVerifiedTutor,
+      token,
+    })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))
     return res
   } catch (err) {

@@ -50,24 +50,27 @@ function resolvePostAuthDestination(
   role: string,
   nextUrl?: string,
   hasTutorApplication?: boolean,
+  isVerifiedTutor?: boolean,
 ): string {
-  const isPendingTutor = Boolean(hasTutorApplication) && role !== 'admin' && role !== 'tutor'
+  const verifiedTutor = Boolean(isVerifiedTutor)
+  const isTutorAccount = role === 'tutor' || Boolean(hasTutorApplication)
+  const isUnverifiedTutor = isTutorAccount && role !== 'admin' && !verifiedTutor
   if (
     nextUrl &&
     nextUrl.startsWith('/') &&
     !nextUrl.startsWith('//') &&
     (!nextUrl.startsWith('/admin') || role === 'admin') &&
-    (!nextUrl.startsWith('/student') || (!isPendingTutor && role !== 'tutor')) &&
+    (!nextUrl.startsWith('/student') || !isTutorAccount) &&
     (!nextUrl.startsWith('/tutor') ||
       nextUrl.startsWith('/tutor/application') ||
-      role === 'tutor' ||
+      verifiedTutor ||
       role === 'admin')
   ) {
     return nextUrl
   }
   if (role === 'admin') return '/admin/dashboard'
-  if (role === 'tutor') return '/tutor/dashboard'
-  if (isPendingTutor) return '/tutor/application'
+  if (verifiedTutor) return '/tutor/dashboard'
+  if (isUnverifiedTutor) return '/tutor/application'
   return '/student/dashboard'
 }
 
@@ -83,8 +86,14 @@ export function LoginForm({
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
-  function navigateAfterAuth(role: string, hasTutorApplication = false) {
-    window.location.assign(resolvePostAuthDestination(role, nextUrl, hasTutorApplication))
+  function navigateAfterAuth(
+    role: string,
+    hasTutorApplication = false,
+    isVerifiedTutor = false,
+  ) {
+    window.location.assign(
+      resolvePostAuthDestination(role, nextUrl, hasTutorApplication, isVerifiedTutor),
+    )
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -103,7 +112,11 @@ export function LoginForm({
         setLoading(false)
         return
       }
-      navigateAfterAuth(data.user?.activeRole || 'student', Boolean(data.hasTutorApplication))
+      navigateAfterAuth(
+        data.user?.activeRole || 'student',
+        Boolean(data.hasTutorApplication),
+        Boolean(data.isVerifiedTutor),
+      )
     } catch {
       setError('Unable to sign in right now. Please check your connection and try again.')
       setLoading(false)
@@ -114,8 +127,8 @@ export function LoginForm({
     setError('')
     setLoading(true)
     try {
-      const { user, hasTutorApplication } = await signInWithGoogle()
-      navigateAfterAuth(user.activeRole, hasTutorApplication)
+      const { user, hasTutorApplication, isVerifiedTutor } = await signInWithGoogle()
+      navigateAfterAuth(user.activeRole, hasTutorApplication, isVerifiedTutor)
     } catch (err) {
       const friendly = getFriendlyGoogleAuthMessage(err)
       if (friendly) setError(friendly)
@@ -507,7 +520,7 @@ export function TutorRegisterForm() {
     setError('')
     setLoading(true)
     try {
-      const { user } = await signInWithGoogle('tutor', {
+      const { user, isVerifiedTutor } = await signInWithGoogle('tutor', {
         fullName,
         phone,
         teachingType,
@@ -515,7 +528,7 @@ export function TutorRegisterForm() {
       })
       if (user.activeRole === 'admin') {
         window.location.assign('/admin/dashboard')
-      } else if (user.roles.includes('tutor')) {
+      } else if (isVerifiedTutor) {
         window.location.assign('/tutor/dashboard')
       } else {
         window.location.assign('/tutor/application')
