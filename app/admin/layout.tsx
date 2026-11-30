@@ -1,7 +1,10 @@
 import { redirect } from 'next/navigation'
+import { AdminPortalSync } from '@/components/portal/admin-client'
 import { DashboardShell } from '@/components/portal/dashboard-shell'
 import { getAuthenticatedUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
+
+export const dynamic = 'force-dynamic'
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const user = await getAuthenticatedUser()
@@ -23,6 +26,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       userRoles={user.roles}
       notifications={notifications}
     >
+      <AdminPortalSync />
       {children}
     </DashboardShell>
   )

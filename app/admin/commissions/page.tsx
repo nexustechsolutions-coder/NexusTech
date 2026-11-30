@@ -1,6 +1,8 @@
 import { AdminCommissionsClient } from '@/components/portal/admin-client'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function AdminCommissionsPage() {
   const store = getStore()
   return (

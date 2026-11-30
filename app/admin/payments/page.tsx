@@ -1,6 +1,8 @@
 import { AdminPaymentsClient } from '@/components/portal/admin-client'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function AdminPaymentsPage() {
   const store = getStore()
   const namesById: Record<string, string> = {}

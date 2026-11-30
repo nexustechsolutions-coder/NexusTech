@@ -13,6 +13,7 @@ import {
   reviewTutorApplication,
   updatePayoutBatchStatus,
 } from '@/lib/server/domain'
+import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore, persistStore } from '@/lib/server/store'
 
 const adminActionSchema = z.discriminatedUnion('action', [
@@ -115,6 +116,10 @@ const adminActionSchema = z.discriminatedUnion('action', [
     allowTutorSelfRegistration: z.boolean(),
     requireGuardianConsentForMinors: z.boolean(),
     maintenanceMode: z.boolean(),
+  }),
+  z.object({
+    action: z.literal('sign_tutor_document'),
+    documentId: z.string().min(1),
   }),
 ])
 
@@ -368,6 +373,19 @@ export async function POST(req: NextRequest) {
         })
         persistStore()
         return NextResponse.json({ settings: store.settings })
+      }
+      case 'sign_tutor_document': {
+        const app = store.tutorApplications.find((a) =>
+          a.documents.some((d) => d.id === data.documentId),
+        )
+        const docItem = app?.documents.find((d) => d.id === data.documentId)
+        if (!docItem) {
+          return NextResponse.json({ error: 'Verification document not found.' }, { status: 404 })
+        }
+        return NextResponse.json({
+          token: createSignedFileToken('tutor_document', docItem.id, admin.id, 600),
+          fileName: docItem.fileName,
+        })
       }
     }
   } catch (err) {

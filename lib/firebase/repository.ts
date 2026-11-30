@@ -539,11 +539,15 @@ export async function syncExportedSnapshotToFirestore(
     for (const u of payload.users || []) {
       const targetUid = clampId(u.firebaseUid || u.id)
       if (!targetUid || LEGACY_DEMO_ID_SET.has(targetUid) || targetUid === 'user-admin-01') continue
-      await safeUpsertDoc(['users', targetUid], (createdAtVal, isCreate, existingData) => {
-        const preservedId = typeof existingData?.uid === 'string' && existingData.uid ? existingData.uid : targetUid
-        const base = toFirestoreUserPublic({ ...(u as User), id: preservedId }, serverTimestamp(), isCreate)
-        return isCreate ? base : { ...base, createdAt: createdAtVal }
-      })
+      try {
+        await safeUpsertDoc(['users', targetUid], (createdAtVal, isCreate, existingData) => {
+          const preservedId = typeof existingData?.uid === 'string' && existingData.uid ? existingData.uid : targetUid
+          const base = toFirestoreUserPublic({ ...(u as User), id: preservedId }, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal user directory sync warning:', err)
+      }
     }
 
     for (const notif of (payload.notifications || []).slice(0, 30)) {

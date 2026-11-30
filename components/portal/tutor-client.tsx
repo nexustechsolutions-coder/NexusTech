@@ -842,6 +842,7 @@ export function TutorCourseCreatorClient({
   isVerified: boolean
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [title, setTitle] = useState('')
   const [subject, setSubject] = useState('Mathematics')
   const [level, setLevel] = useState<EducationLevel>('Senior School')
@@ -895,8 +896,11 @@ export function TutorCourseCreatorClient({
         setErr(data.error || 'Could not create course.')
         return
       }
+      await syncNowToFirestore().catch(() => {})
       router.push('/tutor/courses')
       router.refresh()
+    } catch {
+      setErr('Network error while creating course. Please try again.')
     } finally {
       setBusy(false)
     }
@@ -2206,6 +2210,51 @@ export function TutorMessagesClient({
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+export function TutorSubmitDraftButton({
+  courseId,
+  disabled,
+}: {
+  courseId: string
+  disabled?: boolean
+}) {
+  const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  async function submitDraft() {
+    setBusy(true)
+    setErr('')
+    try {
+      const res = await fetch('/api/tutor/courses', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courseId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not submit draft for review.')
+        return
+      }
+      await syncNowToFirestore().catch(() => {})
+      router.refresh()
+    } catch {
+      setErr('Network error submitting course.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={submitDraft}>
+        {busy ? 'Submitting...' : 'Submit for Admin Approval'}
+      </Button>
+      {err && <span className="text-[11px] text-destructive">{err}</span>}
     </div>
   )
 }

@@ -1,12 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { useEffect, useRef, useState } from 'react'
+import { usePathname, useRouter } from 'next/navigation'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
-  CreditCard,
   FileBadge2,
   Lock,
   Percent,
@@ -18,7 +18,7 @@ import {
 import { useFirebase } from '@/components/firebase/firebase-provider'
 import { SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
-import { formatDateShort, formatDateTime, formatKesMinor } from '@/lib/format'
+import { formatDateShort, formatDateTime, formatKes, formatKesMinor } from '@/lib/format'
 import type {
   Certificate,
   CommissionAgreement,
@@ -35,9 +35,36 @@ import type {
   User,
 } from '@/lib/types'
 
+export function AdminPortalSync() {
+  const pathname = usePathname()
+  const { authReady, firebaseUser, refreshFromFirestore } = useFirebase()
+  const lastSyncRef = useRef<{ path: string; at: number }>({ path: '', at: 0 })
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified) return
+    const now = Date.now()
+    if (lastSyncRef.current.path === pathname && now - lastSyncRef.current.at < 8000) {
+      return
+    }
+    lastSyncRef.current = { path: pathname, at: now }
+    void refreshFromFirestore().catch(() => {})
+  }, [pathname, authReady, firebaseUser, refreshFromFirestore])
+
+  return null
+}
+
+const APP_ORDER: Record<TutorApplication['status'], number> = {
+  submitted: 0,
+  under_review: 1,
+  info_required: 2,
+  draft: 3,
+  approved: 4,
+  rejected: 5,
+}
+
 export function AdminApplicationsClient({
   applications: initialApps,
-  docTokens,
+  docTokens: initialDocTokens,
 }: {
   applications: TutorApplication[]
   docTokens: Record<string, string>
@@ -45,11 +72,15 @@ export function AdminApplicationsClient({
   const router = useRouter()
   const { authReady, firebaseUser, syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [apps, setApps] = useState(initialApps)
+  const [docTokens, setDocTokens] = useState<Record<string, string>>(initialDocTokens)
   const [notesById, setNotesById] = useState<Record<string, string>>({})
   const [checks, setChecks] = useState<Record<string, { id: boolean; qual: boolean; safe: boolean }>>({})
   const [pctById, setPctById] = useState<Record<string, number>>({})
   const [viewingDoc, setViewingDoc] = useState<{ token: string; title: string } | null>(null)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [loadingDocId, setLoadingDocId] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const syncedOnMountRef = useRef(false)
 
@@ -58,19 +89,34 @@ export function AdminApplicationsClient({
   }, [initialApps])
 
   useEffect(() => {
+    setDocTokens((prev) => ({ ...prev, ...initialDocTokens }))
+  }, [initialDocTokens])
+
+  useEffect(() => {
     if (!authReady || !firebaseUser?.emailVerified || syncedOnMountRef.current) return
     syncedOnMountRef.current = true
     void refreshFromFirestore().catch(() => {})
   }, [authReady, firebaseUser, refreshFromFirestore])
 
+  const sortedApps = useMemo(
+    () =>
+      [...apps].sort((a, b) => {
+        const diff = (APP_ORDER[a.status] ?? 9) - (APP_ORDER[b.status] ?? 9)
+        if (diff !== 0) return diff
+        return (b.submittedAt || b.createdAt).localeCompare(a.submittedAt || a.createdAt)
+      }),
+    [apps],
+  )
+
   async function refreshQueue() {
     setRefreshing(true)
     setMsg('')
+    setErr('')
     try {
       await refreshFromFirestore()
       setMsg('Verification queue synced with latest applications.')
     } catch {
-      setMsg('Could not sync latest applications right now.')
+      setErr('Could not sync latest applications right now.')
     } finally {
       setRefreshing(false)
     }
@@ -86,92 +132,198 @@ export function AdminApplicationsClient({
     )
   }
 
-  async function decide(app: TutorApplication, status: 'under_review' | 'info_required' | 'approved' | 'rejected') {
-    setMsg('')
-    const c = getChecks(app)
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'review_application',
-        applicationId: app.id,
-        status,
-        reviewerNotes: notesById[app.id] ?? app.reviewerNotes ?? '',
-        identityVerified: c.id,
-        qualificationsVerified: c.qual,
-        safeguardingVerified: c.safe,
-        initialPlatformPercent: pctById[app.id] ?? 20,
-      }),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      setMsg(data.error || 'Update failed.')
+  async function openPrivateDocument(docId: string, fileName: string) {
+    setErr('')
+    if (docTokens[docId]) {
+      setViewingDoc({ token: docTokens[docId], title: fileName })
       return
     }
-    setApps((prev) => prev.map((a) => (a.id === app.id ? data.application : a)))
-    await syncNowToFirestore().catch(() => {})
-    setMsg(`Application for ${app.fullLegalName} updated to ${status.replace('_', ' ')}.`)
-    router.refresh()
+    setLoadingDocId(docId)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sign_tutor_document', documentId: docId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.token) {
+        setErr(data.error || 'Could not generate secure preview link for this document.')
+        return
+      }
+      setDocTokens((prev) => ({ ...prev, [docId]: data.token }))
+      setViewingDoc({ token: data.token, title: data.fileName || fileName })
+    } catch {
+      setErr('Network error while loading verification document.')
+    } finally {
+      setLoadingDocId(null)
+    }
+  }
+
+  async function decide(app: TutorApplication, status: 'under_review' | 'info_required' | 'approved' | 'rejected') {
+    const actionKey = `${app.id}:${status}`
+    setBusyKey(actionKey)
+    setMsg('')
+    setErr('')
+    try {
+      const c = getChecks(app)
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'review_application',
+          applicationId: app.id,
+          status,
+          reviewerNotes: notesById[app.id] ?? app.reviewerNotes ?? '',
+          identityVerified: status === 'approved' ? true : c.id,
+          qualificationsVerified: status === 'approved' ? true : c.qual,
+          safeguardingVerified: status === 'approved' ? true : c.safe,
+          initialPlatformPercent: pctById[app.id] ?? 20,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not update application status.')
+        return
+      }
+      setApps((prev) => prev.map((a) => (a.id === app.id ? data.application : a)))
+      await syncNowToFirestore().catch(() => {})
+      setMsg(
+        status === 'approved'
+          ? `${app.fullLegalName} has been approved as a verified tutor and issued a commission agreement.`
+          : `Application for ${app.fullLegalName} updated to ${status.replace('_', ' ')}.`,
+      )
+      router.refresh()
+    } catch {
+      setErr('Network error updating tutor application. Please try again.')
+    } finally {
+      setBusyKey(null)
+    }
   }
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-muted-foreground">
-          {apps.length} tutor {apps.length === 1 ? 'application' : 'applications'} in queue
+          {sortedApps.length} tutor {sortedApps.length === 1 ? 'application' : 'applications'} in queue
         </p>
         <Button type="button" size="sm" variant="outline" disabled={refreshing} onClick={refreshQueue}>
           <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Syncing...' : 'Refresh Queue'}
         </Button>
       </div>
-      {msg && <div role="status" className="rounded-xl border border-brand-royal/30 bg-primary/5 p-3 text-sm font-medium">{msg}</div>}
-      {!apps.length && (
+      {err && (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="size-4 shrink-0" />
+          <span>{err}</span>
+        </div>
+      )}
+      {msg && (
+        <div role="status" className="flex items-center gap-2 rounded-xl border border-brand-royal/30 bg-primary/5 p-3 text-sm font-medium">
+          <CheckCircle2 className="size-4 shrink-0 text-brand-royal" />
+          <span>{msg}</span>
+        </div>
+      )}
+      {!sortedApps.length && (
         <div className="rounded-2xl border bg-card p-8 text-center text-sm text-muted-foreground">
           No tutor verification applications have been submitted yet. When a tutor registers at <span className="font-mono">/register/tutor</span> and submits their application, it will appear here for review.
         </div>
       )}
-      {apps.map((app) => {
+      {sortedApps.map((app) => {
         const c = getChecks(app)
+        const cardBusy = busyKey?.startsWith(`${app.id}:`) ?? false
         return (
           <div key={app.id} className="rounded-2xl border bg-card p-6">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
               <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span>{app.teachingType}</span>
+                  <span>·</span>
+                  <span>{app.experienceYears} yrs experience</span>
+                  <span>·</span>
+                  <span className="rounded-md bg-muted px-2 py-0.5 capitalize font-semibold text-foreground">
+                    {app.status.replace('_', ' ')}
+                  </span>
+                </div>
+                <h2 className="mt-1.5 text-lg font-bold">{app.fullLegalName}</h2>
                 <p className="text-xs text-muted-foreground">
-                  {app.teachingType} · {app.experienceYears} yrs · Status:{' '}
-                  <span className="capitalize font-semibold text-foreground">{app.status.replace('_', ' ')}</span>
+                  Submitted: {formatDateTime(app.submittedAt || app.createdAt)}
+                  {app.decidedAt ? ` · Decided: ${formatDateTime(app.decidedAt)}` : ''}
                 </p>
-                <h2 className="mt-1 text-lg font-bold">{app.fullLegalName}</h2>
-                <p className="text-xs text-muted-foreground">{app.email} · {app.phone} · ID: {app.idNumber}</p>
               </div>
-              <div className="text-xs text-muted-foreground">
-                Teaches minors: <span className="font-semibold text-foreground">{app.teachesMinors ? 'Yes' : 'No'}</span>
-                {app.tscNumber ? ` · TSC: ${app.tscNumber}` : ''}
+              <div className="text-right text-xs text-muted-foreground">
+                <p>Teaches minors: <span className="font-semibold text-foreground">{app.teachesMinors ? 'Yes' : 'No'}</span></p>
+                <p>TSC / Licence: <span className="font-semibold text-foreground">{app.tscNumber || 'Not provided'}</span></p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-4 rounded-xl bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground">Email Address</p>
+                <p className="mt-0.5 break-all font-medium">{app.email}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground">Phone Number</p>
+                <p className="mt-0.5 font-medium">{app.phone || 'Not provided'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground">National ID / Passport</p>
+                <p className="mt-0.5 font-mono font-medium">{app.idNumber || 'Not provided'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground">Residential Address</p>
+                <p className="mt-0.5">{app.residentialAddress || 'Not provided'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground">Subjects Taught</p>
+                <p className="mt-0.5">{app.subjects.length ? app.subjects.join(', ') : 'None specified'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground">Education Levels</p>
+                <p className="mt-0.5">{app.levels.length ? app.levels.join(', ') : 'None specified'}</p>
               </div>
             </div>
 
             <div className="mt-4 grid gap-4 text-sm md:grid-cols-2">
-              <div>
-                <p className="text-xs font-semibold text-muted-foreground uppercase">Qualifications</p>
-                <p className="mt-1">{app.qualificationsSummary}</p>
-                <p className="mt-2 text-xs text-muted-foreground">Subjects: {app.subjects.join(', ')}</p>
+              <div className="flex flex-col gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">Academic Qualifications</p>
+                  <p className="mt-1 whitespace-pre-line">{app.qualificationsSummary || 'Not provided yet.'}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">Professional Referees</p>
+                  <p className="mt-1 whitespace-pre-line">{app.referencesSummary || 'Not provided yet.'}</p>
+                </div>
               </div>
               <div>
-                <p className="text-xs font-semibold text-muted-foreground uppercase">Private Documents ({app.documents.length})</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {app.documents.map((doc) => (
-                    <Button
-                      key={doc.id}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => docTokens[doc.id] && setViewingDoc({ token: docTokens[doc.id], title: doc.fileName })}
-                    >
-                      <Lock className="size-3.5" />
-                      {doc.kind.replace('_', ' ')}
-                    </Button>
-                  ))}
-                </div>
+                <p className="text-xs font-semibold uppercase text-muted-foreground">
+                  Uploaded Verification Documents ({app.documents.length})
+                </p>
+                {app.documents.length > 0 ? (
+                  <div className="mt-2 flex flex-col gap-2">
+                    {app.documents.map((doc) => (
+                      <div key={doc.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-medium capitalize">{doc.kind.replace('_', ' ')}</p>
+                          <p className="truncate font-mono text-muted-foreground">
+                            {doc.fileName} · {Math.max(1, Math.round((doc.sizeBytes || 0) / 1024))} KB
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={loadingDocId === doc.id}
+                          onClick={() => openPrivateDocument(doc.id, doc.fileName)}
+                        >
+                          <Lock className="size-3.5" />
+                          {loadingDocId === doc.id ? 'Opening...' : 'Inspect File'}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-muted-foreground">No private verification files uploaded yet.</p>
+                )}
               </div>
             </div>
 
@@ -221,14 +373,46 @@ export function AdminApplicationsClient({
                 className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
               />
               <div className="flex flex-wrap gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => decide(app, 'info_required')}>
-                  Request Info
+                {app.status === 'submitted' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={cardBusy}
+                    onClick={() => decide(app, 'under_review')}
+                  >
+                    {busyKey === `${app.id}:under_review` ? 'Updating...' : 'Mark Under Review'}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={cardBusy}
+                  onClick={() => decide(app, 'info_required')}
+                >
+                  {busyKey === `${app.id}:info_required` ? 'Sending...' : 'Request Info'}
                 </Button>
-                <Button type="button" size="sm" variant="destructive" onClick={() => decide(app, 'rejected')}>
-                  Reject
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={cardBusy}
+                  onClick={() => decide(app, 'rejected')}
+                >
+                  {busyKey === `${app.id}:rejected` ? 'Rejecting...' : 'Reject'}
                 </Button>
-                <Button type="button" size="sm" onClick={() => decide(app, 'approved')}>
-                  Approve Tutor
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={cardBusy}
+                  onClick={() => decide(app, 'approved')}
+                >
+                  {busyKey === `${app.id}:approved`
+                    ? 'Approving...'
+                    : app.status === 'approved'
+                      ? 'Approved'
+                      : 'Approve Tutor'}
                 </Button>
               </div>
             </div>
@@ -250,25 +434,53 @@ export function AdminApplicationsClient({
 
 export function AdminTutorsClient({ tutors: initialTutors }: { tutors: TutorProfile[] }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [tutors, setTutors] = useState(initialTutors)
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [err, setErr] = useState('')
+  const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    setTutors(initialTutors)
+  }, [initialTutors])
 
   async function toggle(tutorId: string, suspended: boolean) {
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'toggle_tutor_suspension', tutorId, suspended }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setBusyId(tutorId)
+    setErr('')
+    setMsg('')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggle_tutor_suspension', tutorId, suspended }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not update tutor status.')
+        return
+      }
       setTutors((prev) => prev.map((t) => (t.userId === tutorId ? data.tutor : t)))
       setConfirmId(null)
+      await syncNowToFirestore().catch(() => {})
+      setMsg(suspended ? 'Tutor profile suspended.' : 'Tutor profile reinstated.')
       router.refresh()
+    } catch {
+      setErr('Network error updating tutor status.')
+    } finally {
+      setBusyId(null)
     }
   }
 
   return (
     <div className="flex flex-col gap-3">
+      {err && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{err}</div>}
+      {msg && <div role="status" className="rounded-xl border border-brand-royal/30 bg-primary/5 p-3 text-sm font-medium">{msg}</div>}
+      {!tutors.length && (
+        <div className="rounded-2xl border bg-card p-8 text-center text-sm text-muted-foreground">
+          No verified tutors yet. Approve pending tutor applications to activate tutor profiles.
+        </div>
+      )}
       {tutors.map((t) => (
         <div key={t.userId} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-5">
           <div>
@@ -286,8 +498,8 @@ export function AdminTutorsClient({ tutors: initialTutors }: { tutors: TutorProf
           {confirmId === t.userId ? (
             <div className="flex items-center gap-2">
               <span className="text-xs text-muted-foreground">Confirm?</span>
-              <Button type="button" size="sm" variant="destructive" onClick={() => toggle(t.userId, !t.suspended)}>
-                Yes, {t.suspended ? 'Reinstate' : 'Suspend'}
+              <Button type="button" size="sm" variant="destructive" disabled={busyId === t.userId} onClick={() => toggle(t.userId, !t.suspended)}>
+                {busyId === t.userId ? 'Saving...' : `Yes, ${t.suspended ? 'Reinstate' : 'Suspend'}`}
               </Button>
               <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmId(null)}>Cancel</Button>
             </div>
@@ -302,85 +514,337 @@ export function AdminTutorsClient({ tutors: initialTutors }: { tutors: TutorProf
   )
 }
 
+export interface AdminCourseTutorSummary {
+  name: string
+  email?: string
+  verified: boolean
+  suspended: boolean
+  agreementStatus: 'active' | 'pending_acceptance' | 'none'
+  tutorPercent?: number
+  platformPercent?: number
+}
+
+const COURSE_ORDER: Record<Course['status'], number> = {
+  pending_review: 0,
+  draft: 1,
+  published: 2,
+  suspended: 3,
+  archived: 4,
+}
+
 export function AdminCoursesClient({
   courses: initialCourses,
   tutorNames,
+  tutorMeta = {},
 }: {
   courses: Course[]
   tutorNames: Record<string, string>
+  tutorMeta?: Record<string, AdminCourseTutorSummary>
 }) {
   const router = useRouter()
+  const { authReady, firebaseUser, syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [courses, setCourses] = useState(initialCourses)
+  const [notesById, setNotesById] = useState<Record<string, string>>({})
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   const [err, setErr] = useState('')
+  const [msg, setMsg] = useState('')
+  const syncedOnMountRef = useRef(false)
+
+  useEffect(() => {
+    setCourses(initialCourses)
+  }, [initialCourses])
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified || syncedOnMountRef.current) return
+    syncedOnMountRef.current = true
+    void refreshFromFirestore().catch(() => {})
+  }, [authReady, firebaseUser, refreshFromFirestore])
+
+  const sortedCourses = useMemo(
+    () =>
+      [...courses].sort((a, b) => {
+        const diff = (COURSE_ORDER[a.status] ?? 9) - (COURSE_ORDER[b.status] ?? 9)
+        if (diff !== 0) return diff
+        return (b.createdAt || '').localeCompare(a.createdAt || '')
+      }),
+    [courses],
+  )
+
+  async function refreshCourses() {
+    setRefreshing(true)
+    setErr('')
+    setMsg('')
+    try {
+      await refreshFromFirestore()
+      setMsg('Courses synced with latest submissions.')
+    } catch {
+      setErr('Could not sync latest courses right now.')
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   async function setStatus(courseId: string, status: 'published' | 'suspended' | 'draft') {
+    setBusyId(`${courseId}:${status}`)
     setErr('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'review_course', courseId, status }),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      setErr(data.error || 'Could not update course.')
-      return
+    setMsg('')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'review_course',
+          courseId,
+          status,
+          notes: notesById[courseId]?.trim() || undefined,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not update course.')
+        return
+      }
+      setCourses((prev) => prev.map((c) => (c.id === courseId ? data.course : c)))
+      await syncNowToFirestore().catch(() => {})
+      setMsg(
+        status === 'published'
+          ? `Course "${data.course.title}" is now published in the marketplace.`
+          : `Course "${data.course.title}" updated to ${status.replace('_', ' ')}.`,
+      )
+      router.refresh()
+    } catch {
+      setErr('Network error updating course status. Please try again.')
+    } finally {
+      setBusyId(null)
     }
-    setCourses((prev) => prev.map((c) => (c.id === courseId ? data.course : c)))
-    router.refresh()
   }
 
   return (
     <div className="flex flex-col gap-4">
-      {err && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{err}</div>}
-      {courses.map((c) => (
-        <div key={c.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-5">
-          <div>
-            <p className="text-xs text-muted-foreground">
-              {c.subject} · {c.level} · Tutor: {tutorNames[c.tutorId] || c.tutorId} ·{' '}
-              <span className="capitalize font-semibold text-foreground">{c.status.replace('_', ' ')}</span>
-            </p>
-            <h2 className="font-semibold">{c.title}</h2>
-            <p className="text-xs text-muted-foreground">{c.enrolledCount} enrolled · {c.modules.length} modules</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {c.status !== 'published' && (
-              <Button type="button" size="sm" onClick={() => setStatus(c.id, 'published')}>
-                Publish Course
-              </Button>
-            )}
-            {c.status !== 'suspended' && (
-              <Button type="button" size="sm" variant="outline" onClick={() => setStatus(c.id, 'suspended')}>
-                Suspend
-              </Button>
-            )}
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          {sortedCourses.length} {sortedCourses.length === 1 ? 'course' : 'courses'} total ·{' '}
+          {sortedCourses.filter((c) => c.status === 'pending_review').length} awaiting approval
+        </p>
+        <Button type="button" size="sm" variant="outline" disabled={refreshing} onClick={refreshCourses}>
+          <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          {refreshing ? 'Syncing...' : 'Refresh Courses'}
+        </Button>
+      </div>
+      {err && (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="size-4 shrink-0" />
+          <span>{err}</span>
         </div>
-      ))}
+      )}
+      {msg && (
+        <div role="status" className="flex items-center gap-2 rounded-xl border border-brand-royal/30 bg-primary/5 p-3 text-sm font-medium">
+          <CheckCircle2 className="size-4 shrink-0 text-brand-royal" />
+          <span>{msg}</span>
+        </div>
+      )}
+      {!sortedCourses.length && (
+        <div className="rounded-2xl border bg-card p-8 text-center text-sm text-muted-foreground">
+          No courses have been submitted yet. Once a verified tutor accepts their commission agreement and creates a course, it will appear here for inspection and publication.
+        </div>
+      )}
+      {sortedCourses.map((c) => {
+        const meta = tutorMeta[c.tutorId]
+        const tutorDisplayName = meta?.name || tutorNames[c.tutorId] || c.tutorId
+        const cardBusy = busyId?.startsWith(`${c.id}:`) ?? false
+        const lessonCount = c.modules.reduce((sum, m) => sum + m.lessons.length, 0)
+
+        return (
+          <div key={c.id} className="flex flex-col gap-4 rounded-2xl border bg-card p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span>{c.subject}</span>
+                  <span>·</span>
+                  <span>{c.level}</span>
+                  <span>·</span>
+                  <span>{c.liveClassesPerWeek} live classes/wk</span>
+                  <span>·</span>
+                  <span className="rounded-md bg-muted px-2 py-0.5 capitalize font-semibold text-foreground">
+                    {c.status.replace('_', ' ')}
+                  </span>
+                </div>
+                <h2 className="mt-1.5 text-lg font-bold">{c.title}</h2>
+                <p className="text-xs text-muted-foreground">
+                  {c.enrolledCount} enrolled · {c.modules.length} modules ({lessonCount} lessons) · Created {formatDateShort(c.createdAt)}
+                </p>
+              </div>
+
+              <div className="rounded-xl border bg-muted/30 px-3.5 py-2.5 text-xs">
+                <p className="font-semibold text-foreground">Tutor: {tutorDisplayName}</p>
+                {meta?.email && <p className="text-muted-foreground">{meta.email}</p>}
+                <p className="mt-1">
+                  Verification:{' '}
+                  <span className={meta?.verified && !meta?.suspended ? 'font-semibold text-success' : 'font-semibold text-destructive'}>
+                    {meta ? (meta.suspended ? 'Suspended' : meta.verified ? 'Verified' : 'Unverified') : 'Unknown'}
+                  </span>
+                </p>
+                <p>
+                  Commission Agreement:{' '}
+                  <span
+                    className={
+                      meta?.agreementStatus === 'active'
+                        ? 'font-semibold text-success'
+                        : 'font-semibold text-warning'
+                    }
+                  >
+                    {meta?.agreementStatus === 'active'
+                      ? `Active (${meta.tutorPercent}% / ${meta.platformPercent}%)`
+                      : meta?.agreementStatus === 'pending_acceptance'
+                        ? 'Pending Tutor Acceptance'
+                        : 'None Issued'}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 text-sm md:grid-cols-2">
+              <div className="flex flex-col gap-2">
+                <div>
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">Course Summary</p>
+                  <p className="mt-1 text-muted-foreground">{c.summary || 'No summary provided.'}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">Teaching Methodology & Assessment</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {c.methodology} {c.assessmentApproach ? `· Assessment: ${c.assessmentApproach}` : ''}
+                  </p>
+                </div>
+                {c.objectives.length > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold uppercase text-muted-foreground">Learning Objectives</p>
+                    <ul className="mt-1 list-inside list-disc text-xs text-muted-foreground">
+                      {c.objectives.map((obj, idx) => (
+                        <li key={idx}>{obj}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">
+                    Curriculum Modules ({c.modules.length})
+                  </p>
+                  <div className="mt-1.5 flex flex-col gap-2">
+                    {c.modules.map((mod) => (
+                      <div key={mod.id} className="rounded-lg border p-2.5 text-xs">
+                        <p className="font-semibold">{mod.title}</p>
+                        <ul className="mt-1 flex flex-col gap-0.5 text-muted-foreground">
+                          {mod.lessons.map((les) => (
+                            <li key={les.id} className="flex items-center justify-between gap-2">
+                              <span>• {les.title}</span>
+                              <span>{les.durationMinutes} min{les.isPreview ? ' (Preview)' : ''}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">Subscription Plans</p>
+                  <div className="mt-1.5 flex flex-wrap gap-2">
+                    {c.plans.map((plan) => (
+                      <div key={plan.id} className="rounded-lg border bg-muted/20 px-3 py-1.5 text-xs tabular-nums">
+                        <span className="font-semibold">{plan.label}</span> ({plan.durationDays}d) —{' '}
+                        <span className="font-bold text-foreground">{formatKes(plan.priceKes)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {meta && meta.agreementStatus !== 'active' && c.status !== 'published' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs">
+                <span>
+                  {meta.agreementStatus === 'pending_acceptance'
+                    ? 'Tutor has not yet accepted their commission agreement on /tutor/earnings. They must accept before paid publication.'
+                    : 'This tutor has no active commission agreement yet.'}
+                </span>
+                <Link href="/admin/commissions" className="font-semibold text-brand-royal hover:underline">
+                  Manage Agreements →
+                </Link>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center">
+              <input
+                value={notesById[c.id] || ''}
+                onChange={(e) => setNotesById((p) => ({ ...p, [c.id]: e.target.value }))}
+                placeholder="Optional admin feedback to tutor..."
+                className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              <div className="flex flex-wrap gap-2">
+                {c.status !== 'draft' && (
+                  <Button type="button" size="sm" variant="ghost" disabled={cardBusy} onClick={() => setStatus(c.id, 'draft')}>
+                    {busyId === `${c.id}:draft` ? 'Updating...' : 'Return to Draft'}
+                  </Button>
+                )}
+                {c.status !== 'suspended' && (
+                  <Button type="button" size="sm" variant="outline" disabled={cardBusy} onClick={() => setStatus(c.id, 'suspended')}>
+                    {busyId === `${c.id}:suspended` ? 'Suspending...' : 'Suspend'}
+                  </Button>
+                )}
+                {c.status !== 'published' && (
+                  <Button type="button" size="sm" disabled={cardBusy} onClick={() => setStatus(c.id, 'published')}>
+                    <BookOpen className="size-3.5" />
+                    {busyId === `${c.id}:published` ? 'Publishing...' : 'Publish Course'}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }
 
 export function AdminUsersClient({ users: initialUsers }: { users: Omit<User, 'passwordHash'>[] }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [users, setUsers] = useState(initialUsers)
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
   const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setUsers(initialUsers)
+  }, [initialUsers])
 
   async function toggle(userId: string, suspended: boolean) {
     setErr('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'toggle_user_suspension', userId, suspended }),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      setErr(data.error || 'Action failed.')
-      return
+    setBusyId(userId)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggle_user_suspension', userId, suspended }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Action failed.')
+        return
+      }
+      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, isSuspended: suspended } : u)))
+      setConfirmId(null)
+      await syncNowToFirestore().catch(() => {})
+      router.refresh()
+    } catch {
+      setErr('Network error updating user status.')
+    } finally {
+      setBusyId(null)
     }
-    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, isSuspended: suspended } : u)))
-    setConfirmId(null)
-    router.refresh()
   }
 
   return (
@@ -409,8 +873,8 @@ export function AdminUsersClient({ users: initialUsers }: { users: Omit<User, 'p
                     <span className="text-xs text-muted-foreground">Protected Admin</span>
                   ) : confirmId === u.id ? (
                     <div className="flex gap-2">
-                      <Button type="button" size="sm" variant="destructive" onClick={() => toggle(u.id, !u.isSuspended)}>
-                        Confirm
+                      <Button type="button" size="sm" variant="destructive" disabled={busyId === u.id} onClick={() => toggle(u.id, !u.isSuspended)}>
+                        {busyId === u.id ? 'Saving...' : 'Confirm'}
                       </Button>
                       <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmId(null)}>
                         Cancel
@@ -441,32 +905,49 @@ export function AdminPaymentsClient({
   coursesById: Record<string, string>
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [txs, setTxs] = useState(initialTx)
   const [refundId, setRefundId] = useState<string | null>(null)
   const [reason, setReason] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setTxs(initialTx)
+  }, [initialTx])
 
   async function submitRefund(paymentId: string) {
     setMsg('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'process_refund', paymentId, reason }),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      setMsg(data.error || 'Refund failed.')
-      return
+    setErr('')
+    setBusyId(paymentId)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'process_refund', paymentId, reason }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Refund failed.')
+        return
+      }
+      setTxs((prev) => prev.map((t) => (t.id === paymentId ? data.transaction : t)))
+      setRefundId(null)
+      setReason('')
+      await syncNowToFirestore().catch(() => {})
+      setMsg('Refund processed, enrollment cancelled and ledger debited.')
+      router.refresh()
+    } catch {
+      setErr('Network error processing refund.')
+    } finally {
+      setBusyId(null)
     }
-    setTxs((prev) => prev.map((t) => (t.id === paymentId ? data.transaction : t)))
-    setRefundId(null)
-    setReason('')
-    setMsg('Refund processed, enrollment cancelled and ledger debited.')
-    router.refresh()
   }
 
   return (
     <div className="flex flex-col gap-4">
+      {err && <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{err}</div>}
       {msg && <div className="rounded-xl border bg-primary/5 p-3 text-sm font-medium">{msg}</div>}
       <div className="overflow-x-auto rounded-xl border bg-card">
         <table className="w-full text-left text-sm">
@@ -500,8 +981,8 @@ export function AdminPaymentsClient({
                           placeholder="Refund reason..."
                           className="h-8 rounded border px-2 text-xs"
                         />
-                        <Button type="button" size="sm" variant="destructive" onClick={() => submitRefund(t.id)}>
-                          Confirm
+                        <Button type="button" size="sm" variant="destructive" disabled={busyId === t.id} onClick={() => submitRefund(t.id)}>
+                          {busyId === t.id ? 'Processing...' : 'Confirm'}
                         </Button>
                       </div>
                     ) : (
@@ -521,39 +1002,63 @@ export function AdminPaymentsClient({
 }
 
 export function AdminCommissionsClient({
-  tutors,
+  tutors: initialTutors,
   agreements: initialAgreements,
 }: {
   tutors: TutorProfile[]
   agreements: CommissionAgreement[]
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
+  const [tutors, setTutors] = useState(initialTutors)
   const [agreements, setAgreements] = useState(initialAgreements)
-  const [tutorId, setTutorId] = useState(tutors[0]?.userId || '')
+  const [tutorId, setTutorId] = useState(initialTutors[0]?.userId || '')
   const [platformPercent, setPlatformPercent] = useState(20)
   const [applicableServices, setApplicableServices] = useState('Courses, live classes & assessments')
   const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10))
+  const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setTutors(initialTutors)
+    if (!tutorId && initialTutors[0]?.userId) setTutorId(initialTutors[0].userId)
+  }, [initialTutors, tutorId])
+
+  useEffect(() => {
+    setAgreements(initialAgreements)
+  }, [initialAgreements])
 
   async function create(e: React.FormEvent) {
     e.preventDefault()
     setMsg('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'create_agreement',
-        tutorId,
-        platformPercent: Number(platformPercent),
-        applicableServices,
-        effectiveFrom,
-      }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setErr('')
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create_agreement',
+          tutorId,
+          platformPercent: Number(platformPercent),
+          applicableServices,
+          effectiveFrom,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not issue commission agreement.')
+        return
+      }
       setAgreements((prev) => [data.agreement, ...prev])
+      await syncNowToFirestore().catch(() => {})
       setMsg('New versioned commission agreement issued and sent to tutor for acceptance.')
       router.refresh()
+    } catch {
+      setErr('Network error creating agreement.')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -575,8 +1080,9 @@ export function AdminCommissionsClient({
         </div>
         <input required value={applicableServices} onChange={(e) => setApplicableServices(e.target.value)} className="h-9 rounded-lg border border-input bg-background px-3 text-sm" />
         <input type="date" required value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} className="h-9 rounded-lg border border-input bg-background px-3 text-sm" />
+        {err && <p className="text-xs text-destructive">{err}</p>}
         {msg && <p className="text-xs text-brand-royal">{msg}</p>}
-        <Button type="submit">Issue Agreement</Button>
+        <Button type="submit" disabled={busy || !tutorId}>{busy ? 'Issuing...' : 'Issue Agreement'}</Button>
       </form>
 
       <div className="flex flex-col gap-3 lg:col-span-2">
@@ -601,50 +1107,72 @@ export function AdminCommissionsClient({
 
 export function AdminPayoutsClient({ batches: initialBatches }: { batches: PayoutBatch[] }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [batches, setBatches] = useState(initialBatches)
   const [refById, setRefById] = useState<Record<string, string>>({})
+  const [busyKey, setBusyKey] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setBatches(initialBatches)
+  }, [initialBatches])
 
   async function createBatch() {
     setErr('')
     setMsg('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'create_payout_batch' }),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      setErr(data.error || 'Cannot create payout batch.')
-      return
+    setBusyKey('create')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create_payout_batch' }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Cannot create payout batch.')
+        return
+      }
+      setBatches((prev) => [data.batch, ...prev])
+      await syncNowToFirestore().catch(() => {})
+      setMsg('Weekly payout batch created from available tutor earnings.')
+      router.refresh()
+    } catch {
+      setErr('Network error creating payout batch.')
+    } finally {
+      setBusyKey(null)
     }
-    setBatches((prev) => [data.batch, ...prev])
-    setMsg('Weekly payout batch created from available tutor earnings.')
-    router.refresh()
   }
 
   async function operate(batchId: string, operation: 'approve' | 'reconcile' | 'suspend') {
     setErr('')
     setMsg('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'update_payout_batch',
-        batchId,
-        operation,
-        providerReference: refById[batchId],
-      }),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      setErr(data.error || 'Operation failed.')
-      return
+    setBusyKey(`${batchId}:${operation}`)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_payout_batch',
+          batchId,
+          operation,
+          providerReference: refById[batchId],
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Operation failed.')
+        return
+      }
+      setBatches((prev) => prev.map((b) => (b.id === batchId ? data.batch : b)))
+      await syncNowToFirestore().catch(() => {})
+      setMsg(`Payout batch ${operation} completed.`)
+      router.refresh()
+    } catch {
+      setErr('Network error updating payout batch.')
+    } finally {
+      setBusyKey(null)
     }
-    setBatches((prev) => prev.map((b) => (b.id === batchId ? data.batch : b)))
-    setMsg(`Payout batch ${operation} completed.`)
-    router.refresh()
   }
 
   return (
@@ -653,9 +1181,9 @@ export function AdminPayoutsClient({ batches: initialBatches }: { batches: Payou
         <p className="text-sm text-muted-foreground">
           Generate weekly batches and require a verified M-Pesa/bank provider reference before marking payouts completed.
         </p>
-        <Button type="button" onClick={createBatch}>
+        <Button type="button" disabled={busyKey === 'create'} onClick={createBatch}>
           <Wallet className="size-4" />
-          Generate Weekly Payout Batch
+          {busyKey === 'create' ? 'Generating...' : 'Generate Weekly Payout Batch'}
         </Button>
       </div>
       {err && <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{err}</div>}
@@ -687,11 +1215,11 @@ export function AdminPayoutsClient({ batches: initialBatches }: { batches: Payou
           {b.status !== 'completed' && (
             <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-3">
               {b.status === 'draft' && (
-                <Button type="button" size="sm" variant="outline" onClick={() => operate(b.id, 'approve')}>
+                <Button type="button" size="sm" variant="outline" disabled={busyKey !== null} onClick={() => operate(b.id, 'approve')}>
                   Approve Batch
                 </Button>
               )}
-              <Button type="button" size="sm" variant="ghost" onClick={() => operate(b.id, 'suspend')}>
+              <Button type="button" size="sm" variant="ghost" disabled={busyKey !== null} onClick={() => operate(b.id, 'suspend')}>
                 Suspend
               </Button>
               <input
@@ -700,7 +1228,7 @@ export function AdminPayoutsClient({ batches: initialBatches }: { batches: Payou
                 placeholder="Verified bank / M-Pesa ref (required)"
                 className="h-9 flex-1 rounded-lg border border-input bg-background px-3 font-mono text-xs"
               />
-              <Button type="button" size="sm" onClick={() => operate(b.id, 'reconcile')}>
+              <Button type="button" size="sm" disabled={busyKey !== null} onClick={() => operate(b.id, 'reconcile')}>
                 Reconcile & Mark Paid
               </Button>
             </div>
@@ -721,37 +1249,68 @@ export function AdminCertificatesClient({
   courses: Course[]
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [certs, setCerts] = useState(initialCerts)
   const [studentId, setStudentId] = useState(students[0]?.id || '')
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [kind, setKind] = useState<Certificate['kind']>('course_completion')
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null)
+  const [err, setErr] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setCerts(initialCerts)
+  }, [initialCerts])
 
   async function issue(e: React.FormEvent) {
     e.preventDefault()
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'issue_certificate', studentId, courseId, kind }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setErr('')
+    setMsg('')
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'issue_certificate', studentId, courseId, kind }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not issue certificate.')
+        return
+      }
       setCerts((prev) => [data.certificate, ...prev])
+      await syncNowToFirestore().catch(() => {})
+      setMsg('Official certificate issued.')
       router.refresh()
+    } catch {
+      setErr('Network error issuing certificate.')
+    } finally {
+      setBusy(false)
     }
   }
 
   async function revoke(certificateId: string) {
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'revoke_certificate', certificateId }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setErr('')
+    setMsg('')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'revoke_certificate', certificateId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not revoke certificate.')
+        return
+      }
       setCerts((prev) => prev.map((c) => (c.id === certificateId ? data.certificate : c)))
       setConfirmRevokeId(null)
+      await syncNowToFirestore().catch(() => {})
+      setMsg('Certificate revoked.')
       router.refresh()
+    } catch {
+      setErr('Network error revoking certificate.')
     }
   }
 
@@ -778,7 +1337,11 @@ export function AdminCertificatesClient({
           <option value="achievement">Achievement</option>
           <option value="milestone">Milestone</option>
         </select>
-        <Button type="submit">Issue Certificate</Button>
+        {err && <p className="text-xs text-destructive">{err}</p>}
+        {msg && <p className="text-xs text-brand-royal">{msg}</p>}
+        <Button type="submit" disabled={busy || !studentId || !courseId}>
+          {busy ? 'Issuing...' : 'Issue Certificate'}
+        </Button>
       </form>
 
       <div className="flex flex-col gap-3 lg:col-span-2">
@@ -823,24 +1386,39 @@ export function AdminRewardsClient({
   students: Omit<User, 'passwordHash'>[]
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [tokens, setTokens] = useState(initialTokens)
   const [studentId, setStudentId] = useState(students[0]?.id || '')
   const [tokenId, setTokenId] = useState(initialTokens[0]?.id || '')
   const [reason, setReason] = useState('')
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setTokens(initialTokens)
+  }, [initialTokens])
 
   async function award(e: React.FormEvent) {
     e.preventDefault()
     setMsg('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'award_token', studentId, tokenId, reason }),
-    })
-    if (res.ok) {
+    setErr('')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'award_token', studentId, tokenId, reason }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not award token.')
+        return
+      }
       setReason('')
+      await syncNowToFirestore().catch(() => {})
       setMsg('Appreciation token awarded to student!')
       router.refresh()
+    } catch {
+      setErr('Network error awarding token.')
     }
   }
 
@@ -859,8 +1437,9 @@ export function AdminRewardsClient({
           ))}
         </select>
         <textarea required rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Citation / reason..." className="rounded-lg border border-input bg-background p-2.5 text-sm" />
+        {err && <p className="text-xs text-destructive">{err}</p>}
         {msg && <p className="text-xs text-brand-royal">{msg}</p>}
-        <Button type="submit">Award Token</Button>
+        <Button type="submit" disabled={!studentId || !tokenId}>Award Token</Button>
       </form>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:col-span-2">
@@ -877,22 +1456,37 @@ export function AdminRewardsClient({
 }
 
 export function AdminReviewsClient({ reviews: initialReviews }: { reviews: TutorReview[] }) {
+  const { syncNowToFirestore } = useFirebase()
   const [reviews, setReviews] = useState(initialReviews)
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setReviews(initialReviews)
+  }, [initialReviews])
 
   async function toggle(reviewId: string, hidden: boolean) {
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'moderate_review', reviewId, hidden }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setErr('')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'moderate_review', reviewId, hidden }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not update review.')
+        return
+      }
       setReviews((prev) => prev.map((r) => (r.id === reviewId ? data.review : r)))
+      await syncNowToFirestore().catch(() => {})
+    } catch {
+      setErr('Network error moderating review.')
     }
   }
 
   return (
     <div className="flex flex-col gap-3">
+      {err && <p className="text-sm text-destructive">{err}</p>}
       {reviews.map((r) => (
         <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 text-sm">
           <div>
@@ -909,28 +1503,47 @@ export function AdminReviewsClient({ reviews: initialReviews }: { reviews: Tutor
 }
 
 export function AdminComplaintsClient({ complaints: initialComplaints }: { complaints: Complaint[] }) {
+  const { syncNowToFirestore } = useFirebase()
   const [complaints, setComplaints] = useState(initialComplaints)
   const [notes, setNotes] = useState<Record<string, string>>({})
+  const [err, setErr] = useState('')
+  const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    setComplaints(initialComplaints)
+  }, [initialComplaints])
 
   async function updateStatus(complaintId: string, status: Complaint['status']) {
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'resolve_complaint',
-        complaintId,
-        status,
-        resolutionNotes: notes[complaintId] || '',
-      }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setErr('')
+    setMsg('')
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'resolve_complaint',
+          complaintId,
+          status,
+          resolutionNotes: notes[complaintId] || '',
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not update complaint.')
+        return
+      }
       setComplaints((prev) => prev.map((c) => (c.id === complaintId ? data.complaint : c)))
+      await syncNowToFirestore().catch(() => {})
+      setMsg(`Complaint marked ${status}.`)
+    } catch {
+      setErr('Network error updating complaint.')
     }
   }
 
   return (
     <div className="flex flex-col gap-4">
+      {err && <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{err}</div>}
+      {msg && <div className="rounded-xl border bg-primary/5 p-3 text-sm font-medium">{msg}</div>}
       {complaints.map((c) => (
         <div key={c.id} className="rounded-xl border bg-card p-5 text-sm">
           <div className="flex justify-between text-xs text-muted-foreground">
@@ -960,26 +1573,41 @@ export function AdminComplaintsClient({ complaints: initialComplaints }: { compl
 }
 
 export function AdminMessagesClient({ conversations: initialConvs }: { conversations: Conversation[] }) {
+  const { syncNowToFirestore } = useFirebase()
   const [convs, setConvs] = useState(initialConvs)
   const [replies, setReplies] = useState<Record<string, string>>({})
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setConvs(initialConvs)
+  }, [initialConvs])
 
   async function send(conversationId: string) {
     const body = (replies[conversationId] || '').trim()
     if (!body) return
-    const res = await fetch('/api/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'send', conversationId, body }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    setErr('')
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'send', conversationId, body }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not send reply.')
+        return
+      }
       setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
       setReplies((p) => ({ ...p, [conversationId]: '' }))
+      await syncNowToFirestore().catch(() => {})
+    } catch {
+      setErr('Network error sending message.')
     }
   }
 
   return (
     <div className="flex flex-col gap-4">
+      {err && <p className="text-sm text-destructive">{err}</p>}
       {convs.map((c) => (
         <div key={c.id} className="rounded-xl border bg-card p-5">
           <p className="text-xs uppercase text-muted-foreground">{c.kind.replace('_', ' ')}</p>
@@ -1018,33 +1646,57 @@ export function AdminSettingsClient({
   integrations: { name: string; configured: boolean; detail: string }[]
 }) {
   const router = useRouter()
+  const { syncNowToFirestore } = useFirebase()
   const [defaultPct, setDefaultPct] = useState(settings.defaultPlatformCommissionPercent)
   const [payoutSchedule, setPayoutSchedule] = useState(settings.payoutSchedule)
   const [minPayoutKes, setMinPayoutKes] = useState(settings.minPayoutKes)
   const [allowTutorSelfRegistration, setAllowTutorSelfRegistration] = useState(settings.allowTutorSelfRegistration)
   const [requireGuardianConsentForMinors, setRequireGuardianConsentForMinors] = useState(settings.requireGuardianConsentForMinors)
   const [maintenanceMode, setMaintenanceMode] = useState(settings.maintenanceMode)
+  const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    setDefaultPct(settings.defaultPlatformCommissionPercent)
+    setPayoutSchedule(settings.payoutSchedule)
+    setMinPayoutKes(settings.minPayoutKes)
+    setAllowTutorSelfRegistration(settings.allowTutorSelfRegistration)
+    setRequireGuardianConsentForMinors(settings.requireGuardianConsentForMinors)
+    setMaintenanceMode(settings.maintenanceMode)
+  }, [settings])
 
   async function save(e: React.FormEvent) {
     e.preventDefault()
     setMsg('')
-    const res = await fetch('/api/admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'update_settings',
-        defaultPlatformCommissionPercent: Number(defaultPct),
-        payoutSchedule,
-        minPayoutKes: Number(minPayoutKes),
-        allowTutorSelfRegistration,
-        requireGuardianConsentForMinors,
-        maintenanceMode,
-      }),
-    })
-    if (res.ok) {
+    setErr('')
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_settings',
+          defaultPlatformCommissionPercent: Number(defaultPct),
+          payoutSchedule,
+          minPayoutKes: Number(minPayoutKes),
+          allowTutorSelfRegistration,
+          requireGuardianConsentForMinors,
+          maintenanceMode,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setErr(data.error || 'Could not save settings.')
+        return
+      }
+      await syncNowToFirestore().catch(() => {})
       setMsg('Platform settings saved.')
       router.refresh()
+    } catch {
+      setErr('Network error saving settings.')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -1081,8 +1733,11 @@ export function AdminSettingsClient({
           <input type="checkbox" checked={maintenanceMode} onChange={(e) => setMaintenanceMode(e.target.checked)} />
           Maintenance notice banner active
         </label>
+        {err && <p className="text-sm font-medium text-destructive">{err}</p>}
         {msg && <p className="text-sm font-medium text-brand-royal">{msg}</p>}
-        <Button type="submit" className="self-start">Save Platform Settings</Button>
+        <Button type="submit" disabled={busy} className="self-start">
+          {busy ? 'Saving...' : 'Save Platform Settings'}
+        </Button>
       </form>
 
       <div className="flex flex-col gap-4 rounded-2xl border bg-card p-6">

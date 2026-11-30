@@ -87,6 +87,8 @@
         "referencesSummary": { "type": "string", "maxLength": 1000 },
         "subjects": { "type": "array" },
         "levels": { "type": "array" },
+        "documents": { "type": "array" },
+        "submittedAt": { "type": "string", "format": "date-time" },
         "status": { "type": "string", "enum": ["draft", "submitted", "under_review", "info_required", "approved", "rejected"] },
         "reviewerNotes": { "type": "string", "maxLength": 1000 },
         "identityVerified": { "type": "boolean" },

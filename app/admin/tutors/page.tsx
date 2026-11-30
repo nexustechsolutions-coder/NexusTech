@@ -1,6 +1,8 @@
 import { AdminTutorsClient } from '@/components/portal/admin-client'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function AdminTutorsPage() {
   const store = getStore()
   return (

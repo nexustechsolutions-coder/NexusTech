@@ -10,6 +10,7 @@ import { POST as registerTutorPost } from '@/app/api/auth/register/tutor/route'
 import { GET as exportGet } from '@/app/api/sync/export/route'
 import { POST as hydratePost } from '@/app/api/sync/hydrate/route'
 import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
+import { PATCH as tutorCoursePatch } from '@/app/api/tutor/courses/route'
 import { calculateCommission } from '@/lib/finance/commission'
 import {
   getRawSessionToken,
@@ -1291,5 +1292,143 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(resubmitRes.status, 200)
     const { application: resubmitted } = (await resubmitRes.json()) as { application: { status: string } }
     assert.equal(resubmitted.status, 'submitted')
+  })
+
+  it('24. Admin approves cold-hydrated tutor applications, signs private docs, and publishes courses cleanly', async () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+
+    // Hydrate only the tutor application onto a fresh store (without pre-seeding store.users for applicant)
+    hydrateStoreFromFirestore({
+      user: admin,
+      payload: {
+        tutorApplications: [
+          {
+            id: 'app-cold-admin-1',
+            userId: 'fb-cold-tutor-1',
+            fullLegalName: 'Esther Wambua',
+            email: 'esther.wambua@example.com',
+            phone: '+254710112233',
+            residentialAddress: 'Kilimani, Nairobi',
+            idNumber: '29887766',
+            teachingType: 'Academic School',
+            teachesMinors: true,
+            tscNumber: 'TSC-554433',
+            experienceYears: 7,
+            qualificationsSummary: 'MEd Mathematics, UoN',
+            referencesSummary: 'Principal Kariuki',
+            subjects: ['Mathematics'],
+            levels: ['Senior School'],
+            status: 'submitted',
+            submittedAt: '2026-11-29T10:00:00.000Z',
+            documents: [
+              {
+                id: 'doc-cold-id-1',
+                applicationId: 'app-cold-admin-1',
+                kind: 'national_id',
+                fileName: 'esther-national-id.pdf',
+                mimeType: 'application/pdf',
+                sizeBytes: 42000,
+                storagePath: 'private/tutor-docs/app-cold-admin-1/id.pdf',
+                uploadedAt: '2026-11-29T09:59:00.000Z',
+              },
+            ],
+            identityVerified: false,
+            qualificationsVerified: false,
+            safeguardingVerified: false,
+            createdAt: '2026-11-29T09:58:00.000Z',
+          },
+        ],
+      },
+    })
+
+    // On-demand document signing works for hydrated verification documents
+    const signDocReq = makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+      action: 'sign_tutor_document',
+      documentId: 'doc-cold-id-1',
+    })
+    const signDocRes = await adminPost(signDocReq)
+    assert.equal(signDocRes.status, 200)
+    const { token: signedDocToken } = (await signDocRes.json()) as { token: string }
+    const fileRes = await getFileRoute(
+      makeAuthedRequest(`http://localhost:3000/api/files/${signedDocToken}`, admin.id, 'admin'),
+      { params: Promise.resolve({ token: signedDocToken }) },
+    )
+    assert.equal(fileRes.status, 200)
+
+    // Admin approves tutor application via /api/admin -> user, profile, and agreement are all created
+    const approveReq = makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+      action: 'review_application',
+      applicationId: 'app-cold-admin-1',
+      status: 'approved',
+      reviewerNotes: 'All credentials verified.',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+      initialPlatformPercent: 20,
+    })
+    const approveRes = await adminPost(approveReq)
+    assert.equal(approveRes.status, 200)
+
+    const promotedUser = store.users.find((u) => u.id === 'fb-cold-tutor-1')!
+    assert.ok(promotedUser)
+    assert.deepEqual(promotedUser.roles, ['tutor'])
+    assert.equal(promotedUser.activeRole, 'tutor')
+
+    const profile = store.tutorProfiles.find((t) => t.userId === 'fb-cold-tutor-1')!
+    assert.ok(profile)
+    assert.equal(profile.verified, true)
+
+    const pendingAgreement = store.commissionAgreements.find(
+      (a) => a.tutorId === 'fb-cold-tutor-1' && a.status === 'pending_acceptance',
+    )!
+    assert.ok(pendingAgreement)
+
+    // Tutor creates a draft course before accepting agreement
+    const draftCourse = createCourse(promotedUser, {
+      title: 'KCSE Mathematics Mastery',
+      subject: 'Mathematics',
+      level: 'Senior School',
+      summary: 'Complete Form 3-4 KCSE revision with worked past papers.',
+      methodology: 'Live clinics and guided practice.',
+      objectives: ['Master calculus & trigonometry'],
+      assessmentApproach: 'Weekly timed quizzes',
+      liveClassesPerWeek: 2,
+      modules: [{ title: 'Trigonometry', lessons: [{ title: 'Sine & Cosine Rules', isPreview: true }] }],
+      plans: [{ label: 'Monthly', durationDays: 30, priceKes: 2000 }],
+      submitForReview: false,
+    })
+    assert.equal(draftCourse.status, 'draft')
+
+    // Admin cannot publish before tutor accepts commission agreement
+    const earlyPublishRes = await adminPost(
+      makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+        action: 'review_course',
+        courseId: draftCourse.id,
+        status: 'published',
+      }),
+    )
+    assert.equal(earlyPublishRes.status, 400)
+
+    // Tutor accepts commission agreement, then submits draft via PATCH /api/tutor/courses
+    acceptCommissionAgreement(pendingAgreement.id, promotedUser)
+    const submitDraftRes = await tutorCoursePatch(
+      makeAuthedRequest('http://localhost:3000/api/tutor/courses', promotedUser.id, 'tutor', {
+        courseId: draftCourse.id,
+      }),
+    )
+    assert.equal(submitDraftRes.status, 200)
+    assert.equal(store.courses.find((c) => c.id === draftCourse.id)?.status, 'pending_review')
+
+    // Admin publishes the course via /api/admin
+    const publishRes = await adminPost(
+      makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+        action: 'review_course',
+        courseId: draftCourse.id,
+        status: 'published',
+      }),
+    )
+    assert.equal(publishRes.status, 200)
+    assert.equal(store.courses.find((c) => c.id === draftCourse.id)?.status, 'published')
   })
 })

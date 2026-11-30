@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
+import { TutorSubmitDraftButton } from '@/components/portal/tutor-client'
 import { formatKes } from '@/lib/format'
 import { getAuthenticatedUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
@@ -27,6 +28,9 @@ export default async function TutorCoursesPage() {
   }
 
   const courses = store.courses.filter((c) => c.tutorId === user.id)
+  const hasActiveAgreement = store.commissionAgreements.some(
+    (a) => a.tutorId === user.id && a.status === 'active',
+  )
 
   return (
     <div className="flex flex-col gap-6">
@@ -51,9 +55,14 @@ export default async function TutorCoursesPage() {
               <h2 className="mt-1 text-lg font-semibold">{c.title}</h2>
               <p className="mt-1 text-sm text-muted-foreground">{c.summary}</p>
             </div>
-            <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground tabular-nums">
               <span>{c.enrolledCount} enrolled · {c.modules.length} modules</span>
-              <span>From {formatKes(c.plans[0]?.priceKes || 0)}</span>
+              <div className="flex items-center gap-3">
+                <span>From {formatKes(c.plans[0]?.priceKes || 0)}</span>
+                {c.status === 'draft' && (
+                  <TutorSubmitDraftButton courseId={c.id} disabled={!hasActiveAgreement} />
+                )}
+              </div>
             </div>
           </div>
         ))}

@@ -3,6 +3,8 @@ import { BookOpen, CreditCard, GraduationCap, ShieldAlert, UserCheck, Users, Wal
 import { formatDateTime, formatKesMinor } from '@/lib/format'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function AdminDashboardPage() {
   const store = getStore()
   const studentsCount = store.users.filter((u) => u.roles.includes('student')).length

@@ -127,7 +127,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'userId', 'fullLegalName', 'email', 'phone', 'residentialAddress',
           'idNumber', 'teachingType', 'teachesMinors', 'tscNumber', 'experienceYears',
-          'qualificationsSummary', 'referencesSummary', 'subjects', 'levels', 'status',
+          'qualificationsSummary', 'referencesSummary', 'subjects', 'levels',
+          'documents', 'submittedAt', 'status',
           'reviewerNotes', 'identityVerified', 'qualificationsVerified',
           'safeguardingVerified', 'createdAt', 'updatedAt'
         ]) &&
@@ -146,6 +147,8 @@ service cloud.firestore {
         (!('referencesSummary' in data) || isValidString(data.referencesSummary, 0, 1000)) &&
         isValidStringList(data.subjects, 20) &&
         isValidStringList(data.levels, 5) &&
+        (!('documents' in data) || (data.documents is list && data.documents.size() <= 10 && (data.documents.size() == 0 || data.documents[0] is map))) &&
+        (!('submittedAt' in data) || isValidString(data.submittedAt, 0, 64)) &&
         data.status in ['draft', 'submitted', 'under_review', 'info_required', 'approved', 'rejected'] &&
         (!('reviewerNotes' in data) || isValidString(data.reviewerNotes, 0, 1000)) &&
         data.identityVerified is bool &&
@@ -663,7 +666,7 @@ service cloud.firestore {
              'fullLegalName', 'email', 'phone', 'residentialAddress', 'idNumber',
              'teachingType', 'teachesMinors', 'tscNumber', 'experienceYears',
              'qualificationsSummary', 'referencesSummary', 'subjects', 'levels',
-             'status', 'updatedAt'
+             'documents', 'submittedAt', 'status', 'updatedAt'
            ]))
         );
       allow delete: if isAdmin() && isValidId(applicationId);

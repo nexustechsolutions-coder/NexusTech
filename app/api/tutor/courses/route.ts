@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { hasAnyRole } from '@/lib/server/auth'
-import { createCourse, getAuthenticatedUser } from '@/lib/server/domain'
+import { createCourse, getAuthenticatedUser, submitDraftCourseForReview } from '@/lib/server/domain'
 
 const schema = z.object({
   title: z.string().min(3).max(160),
@@ -59,6 +59,26 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Unable to create course.' },
+      { status: 400 },
+    )
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const user = await getAuthenticatedUser(req)
+  if (!hasAnyRole(user, ['tutor', 'admin'])) {
+    return NextResponse.json({ error: 'Verified tutor access required.' }, { status: 403 })
+  }
+  try {
+    const body = (await req.json()) as { courseId?: string }
+    if (!body.courseId || typeof body.courseId !== 'string') {
+      return NextResponse.json({ error: 'Course ID is required.' }, { status: 400 })
+    }
+    const course = submitDraftCourseForReview(body.courseId, user!)
+    return NextResponse.json({ course })
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unable to submit course for review.' },
       { status: 400 },
     )
   }

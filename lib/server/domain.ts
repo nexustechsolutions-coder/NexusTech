@@ -680,18 +680,39 @@ export function reviewTutorApplication(params: {
   }
 
   if (params.status === 'approved') {
-    const applicant = store.users.find((u) => u.id === app.userId)
+    let applicant = store.users.find((u) => u.id === app.userId || u.firebaseUid === app.userId)
     if (applicant) {
       applicant.roles = applicant.roles.includes('admin') ? ['admin', 'tutor'] : ['tutor']
       applicant.activeRole = 'tutor'
+      if (!applicant.fullName && app.fullLegalName) applicant.fullName = app.fullLegalName
+      if (!applicant.phone && app.phone) applicant.phone = app.phone
+    } else {
+      applicant = {
+        id: app.userId,
+        firebaseUid: app.userId,
+        email: app.email,
+        fullName: app.fullLegalName,
+        phone: app.phone || undefined,
+        roles: ['tutor'],
+        activeRole: 'tutor',
+        emailVerified: true,
+        isSuspended: false,
+        createdAt: app.createdAt || new Date().toISOString(),
+      }
+      store.users.push(applicant)
     }
     const existingTutor = store.tutorProfiles.find((t) => t.userId === app.userId)
     if (!existingTutor) {
-      const slug = `${app.fullLegalName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${app.userId.slice(-4)}`
+      const baseSlug =
+        app.fullLegalName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'tutor'
+      const slug = `${baseSlug}-${app.userId.slice(-4).replace(/[^a-zA-Z0-9_-]/g, 't')}`
       store.tutorProfiles.push({
         userId: app.userId,
         slug,
-        name: app.fullLegalName,
+        name: app.fullLegalName || applicant.fullName || 'Verified Tutor',
         title: `${app.subjects[0] || 'Subject'} Educator`,
         verified: true,
         suspended: false,
@@ -917,6 +938,37 @@ export function createCourse(
     entityType: 'course',
     entityId: course.id,
     details: { status: course.status },
+  })
+  persistStore()
+  return course
+}
+
+export function submitDraftCourseForReview(courseId: string, tutorUser: User): Course {
+  const store = getStore()
+  const course = store.courses.find((c) => c.id === courseId)
+  if (!course) throw new Error('Course not found.')
+  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+    throw new Error('Forbidden.')
+  }
+  const tutor = store.tutorProfiles.find((t) => t.userId === course.tutorId)
+  if (!tutor || !tutor.verified || tutor.suspended) {
+    throw new Error('Your tutor profile must be verified and active before submitting courses.')
+  }
+  const activeAgreement = store.commissionAgreements.find(
+    (a) => a.tutorId === course.tutorId && a.status === 'active',
+  )
+  if (!activeAgreement) {
+    throw new Error(
+      'You must accept an active revenue-sharing commission agreement on Earnings & Agreement before submitting a course for publication.',
+    )
+  }
+  course.status = 'pending_review'
+  addAuditLog({
+    actorId: tutorUser.id,
+    actorName: tutorUser.fullName,
+    action: 'SUBMIT_COURSE_REVIEW',
+    entityType: 'course',
+    entityId: course.id,
   })
   persistStore()
   return course
