@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { AlertCircle, BookOpen, CalendarClock, ClipboardCheck, Users, Wallet } from 'lucide-react'
 import { formatDateTime, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getTutorApplicationForUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -13,7 +13,7 @@ export default async function TutorDashboardPage() {
 
   const store = getStore()
   const tutor = store.tutorProfiles.find((t) => t.userId === user.id)
-  const application = store.tutorApplications.find((a) => a.userId === user.id)
+  const application = getTutorApplicationForUser(user.id)
 
   if (!tutor || !tutor.verified) {
     return (

@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getTutorApplicationForUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function TutorSettingsPage() {
@@ -11,7 +11,7 @@ export default async function TutorSettingsPage() {
   const activeAgreement = store.commissionAgreements.find(
     (a) => a.tutorId === user.id && a.status === 'active',
   )
-  const application = store.tutorApplications.find((a) => a.userId === user.id)
+  const application = getTutorApplicationForUser(user.id)
 
   return (
     <div className="flex max-w-2xl flex-col gap-6">

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { cookies } from 'next/headers'
 import type { NextRequest } from 'next/server'
-import type { AppRole, User } from '@/lib/types'
+import type { AppRole, TutorApplication, User } from '@/lib/types'
 
 const SESSION_COOKIE = 'nexus_session'
 const FB_TOKEN_COOKIE = 'nexus_fb_token'
@@ -80,6 +80,8 @@ export type SessionPayload = {
   intendedRole?: 'student' | 'tutor'
   teachingType?: 'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages'
   primarySubject?: string
+  applicationId?: string
+  applicationStatus?: TutorApplication['status']
   exp: number
 }
 
@@ -95,6 +97,8 @@ export function signSessionToken(
     intendedRole?: 'student' | 'tutor'
     teachingType?: SessionPayload['teachingType']
     primarySubject?: string
+    applicationId?: string
+    applicationStatus?: TutorApplication['status']
   },
 ): string {
   const payload: SessionPayload = {
@@ -107,6 +111,8 @@ export function signSessionToken(
     ...(claims?.intendedRole ? { intendedRole: claims.intendedRole } : {}),
     ...(claims?.teachingType ? { teachingType: claims.teachingType } : {}),
     ...(claims?.primarySubject ? { primarySubject: claims.primarySubject } : {}),
+    ...(claims?.applicationId ? { applicationId: claims.applicationId } : {}),
+    ...(claims?.applicationStatus ? { applicationStatus: claims.applicationStatus } : {}),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   }
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')

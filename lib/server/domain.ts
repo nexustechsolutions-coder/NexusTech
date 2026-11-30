@@ -89,6 +89,39 @@ export function pushNotification(params: {
   }
 }
 
+const TUTOR_APP_PRIORITY: Record<TutorApplication['status'], number> = {
+  draft: 0,
+  rejected: 1,
+  info_required: 2,
+  submitted: 3,
+  under_review: 4,
+  approved: 5,
+}
+
+function appCompletenessScore(app: TutorApplication): number {
+  let score = 0
+  if (app.idNumber) score += 2
+  if (app.residentialAddress) score += 1
+  if (app.qualificationsSummary) score += 2
+  if (app.referencesSummary) score += 1
+  if (app.documents.length > 0) score += 3
+  if (app.submittedAt) score += 2
+  return score
+}
+
+export function getTutorApplicationForUser(userId: string): TutorApplication | undefined {
+  const store = getStore()
+  const candidates = store.tutorApplications.filter((a) => a.userId === userId)
+  if (candidates.length === 0) return undefined
+  return [...candidates].sort((a, b) => {
+    const rankDiff = (TUTOR_APP_PRIORITY[b.status] ?? 0) - (TUTOR_APP_PRIORITY[a.status] ?? 0)
+    if (rankDiff !== 0) return rankDiff
+    const scoreDiff = appCompletenessScore(b) - appCompletenessScore(a)
+    if (scoreDiff !== 0) return scoreDiff
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  })[0]
+}
+
 export async function getAuthenticatedUser(req?: NextRequest): Promise<User | null> {
   const token = await getRawSessionToken(req)
   if (token) {
@@ -141,7 +174,7 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           !store.tutorApplications.some((a) => a.userId === user!.id)
         ) {
           store.tutorApplications.push({
-            id: uuid('app'),
+            id: payload.applicationId || uuid('app'),
             userId: user.id,
             fullLegalName: user.fullName,
             email: user.email,
@@ -155,7 +188,7 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
             referencesSummary: '',
             subjects: payload.primarySubject?.trim() ? [payload.primarySubject.trim()] : [],
             levels: [],
-            status: 'draft',
+            status: payload.applicationStatus || 'draft',
             documents: [],
             identityVerified: false,
             qualificationsVerified: false,
@@ -169,32 +202,43 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         user &&
         payload.intendedRole === 'tutor' &&
         !user.roles.includes('tutor') &&
-        !user.roles.includes('admin') &&
-        !store.tutorApplications.some((a) => a.userId === user!.id)
+        !user.roles.includes('admin')
       ) {
-        store.tutorApplications.push({
-          id: uuid('app'),
-          userId: user.id,
-          fullLegalName: user.fullName,
-          email: user.email,
-          phone: user.phone || payload.phone || '',
-          residentialAddress: '',
-          idNumber: '',
-          teachingType: payload.teachingType || 'Academic School',
-          teachesMinors: false,
-          experienceYears: 0,
-          qualificationsSummary: '',
-          referencesSummary: '',
-          subjects: payload.primarySubject?.trim() ? [payload.primarySubject.trim()] : [],
-          levels: [],
-          status: 'draft',
-          documents: [],
-          identityVerified: false,
-          qualificationsVerified: false,
-          safeguardingVerified: false,
-          createdAt: new Date().toISOString(),
-        })
-        persistStore()
+        const existingApp = getTutorApplicationForUser(user.id)
+        if (!existingApp) {
+          store.tutorApplications.push({
+            id: payload.applicationId || uuid('app'),
+            userId: user.id,
+            fullLegalName: user.fullName,
+            email: user.email,
+            phone: user.phone || payload.phone || '',
+            residentialAddress: '',
+            idNumber: '',
+            teachingType: payload.teachingType || 'Academic School',
+            teachesMinors: false,
+            experienceYears: 0,
+            qualificationsSummary: '',
+            referencesSummary: '',
+            subjects: payload.primarySubject?.trim() ? [payload.primarySubject.trim()] : [],
+            levels: [],
+            status: payload.applicationStatus || 'draft',
+            documents: [],
+            identityVerified: false,
+            qualificationsVerified: false,
+            safeguardingVerified: false,
+            createdAt: new Date().toISOString(),
+          })
+          persistStore()
+        } else if (
+          existingApp.status === 'draft' &&
+          !existingApp.reviewerId &&
+          !existingApp.decidedAt &&
+          payload.applicationStatus &&
+          payload.applicationStatus !== 'draft'
+        ) {
+          existingApp.status = payload.applicationStatus
+          persistStore()
+        }
       }
       if (user && !user.roles.includes('admin') && user.roles.includes('tutor')) {
         if (user.roles.length !== 1 || user.roles[0] !== 'tutor' || user.activeRole !== 'tutor') {
@@ -525,7 +569,7 @@ export function upsertTutorApplication(
   }
 
   const store = getStore()
-  let app = store.tutorApplications.find((a) => a.userId === userId)
+  let app = getTutorApplicationForUser(userId)
   if (!app) {
     app = {
       id: uuid('app'),
@@ -555,6 +599,9 @@ export function upsertTutorApplication(
   } else {
     if (app.status === 'approved') {
       throw new Error('Application is already approved.')
+    }
+    if (app.status === 'submitted' || app.status === 'under_review') {
+      throw new Error('Your verification application has already been submitted and is awaiting administrator review.')
     }
     app.fullLegalName = input.fullLegalName.trim()
     app.email = input.email.trim()
@@ -2329,7 +2376,69 @@ export function hydrateStoreFromFirestore(params: {
       const apps = (p.tutorApplications as Partial<TutorApplication>[]).filter(
         (a) => isAdmin || a.userId === uid,
       )
-      mergeRecordsById(store.tutorApplications, apps)
+      for (const rawApp of apps) {
+        if (!rawApp.id || typeof rawApp.id !== 'string' || LEGACY_DEMO_ID_SET.has(rawApp.id)) continue
+        const existingIdx = store.tutorApplications.findIndex((a) => a.id === rawApp.id)
+        if (existingIdx >= 0) {
+          const current = store.tutorApplications[existingIdx]
+          const incomingStatus = rawApp.status
+          // Never let a stale Firestore 'draft' downgrade an already submitted application unless admin reviewed it
+          const isStaleDraftOverSubmitted =
+            incomingStatus === 'draft' &&
+            (current.status === 'submitted' || current.status === 'under_review' || current.status === 'approved')
+          store.tutorApplications[existingIdx] = isStaleDraftOverSubmitted
+            ? current
+            : { ...current, ...rawApp }
+        } else {
+          store.tutorApplications.push({
+            documents: [],
+            identityVerified: false,
+            qualificationsVerified: false,
+            safeguardingVerified: false,
+            subjects: [],
+            levels: [],
+            teachingType: 'Academic School',
+            teachesMinors: false,
+            experienceYears: 0,
+            residentialAddress: '',
+            idNumber: '',
+            qualificationsSummary: '',
+            referencesSummary: '',
+            phone: '',
+            fullLegalName: params.user.fullName,
+            email: params.user.email,
+            createdAt: new Date().toISOString(),
+            ...rawApp,
+          } as TutorApplication)
+        }
+      }
+
+      // Deduplicate per userId so a cold-start empty draft never shadows a submitted/reviewed Firestore record
+      const bestByUser = new Map<string, TutorApplication>()
+      const anonApps: TutorApplication[] = []
+      for (const candidate of store.tutorApplications) {
+        if (!candidate.userId) {
+          anonApps.push(candidate)
+          continue
+        }
+        const prev = bestByUser.get(candidate.userId)
+        if (!prev) {
+          bestByUser.set(candidate.userId, candidate)
+          continue
+        }
+        const rankDiff =
+          (TUTOR_APP_PRIORITY[candidate.status] ?? 0) - (TUTOR_APP_PRIORITY[prev.status] ?? 0)
+        const prevWinner =
+          rankDiff > 0 ||
+          (rankDiff === 0 && appCompletenessScore(candidate) > appCompletenessScore(prev))
+        const winner = prevWinner ? candidate : prev
+        const loser = prevWinner ? prev : candidate
+        bestByUser.set(candidate.userId, {
+          ...winner,
+          documents: winner.documents.length >= loser.documents.length ? winner.documents : loser.documents,
+        })
+      }
+      store.tutorApplications = [...bestByUser.values(), ...anonApps]
     }
 
     // Ensure tutor role is restored cleanly and never leaves legacy 'student' role on non-admin tutor accounts

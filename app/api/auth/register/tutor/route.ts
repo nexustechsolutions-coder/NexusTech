@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSessionCookieHeader, checkRateLimit, sanitizeUser, signSessionToken } from '@/lib/server/auth'
-import { registerTutorApplicantAccount } from '@/lib/server/domain'
+import { getTutorApplicationForUser, registerTutorApplicantAccount } from '@/lib/server/domain'
 
 const tutorRegisterSchema = z.object({
   fullName: z.string().min(2, 'Please enter your full legal name.').max(120),
@@ -29,6 +29,7 @@ export async function POST(req: NextRequest) {
     }
 
     const user = registerTutorApplicantAccount(parsed.data)
+    const draftApp = getTutorApplicationForUser(user.id)
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
       fullName: user.fullName,
@@ -37,6 +38,7 @@ export async function POST(req: NextRequest) {
       intendedRole: 'tutor',
       teachingType: parsed.data.teachingType || 'Academic School',
       primarySubject: parsed.data.primarySubject,
+      ...(draftApp ? { applicationId: draftApp.id, applicationStatus: draftApp.status } : {}),
     })
     const res = NextResponse.json({ user: sanitizeUser(user), token }, { status: 201 })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))

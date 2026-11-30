@@ -25,6 +25,7 @@ import {
   createCourse,
   exportSyncPayloadForUser,
   getAuthenticatedUser,
+  getTutorApplicationForUser,
   hasActiveEnrollment,
   hydrateStoreFromFirestore,
   initiateEnrollmentPayment,
@@ -1154,5 +1155,141 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(googleDraft.phone, '+254700112233')
     assert.equal(googleDraft.teachingType, 'Coding / Skills')
     assert.deepEqual(googleDraft.subjects, ['Computer Science'])
+  })
+
+  it('23. Submitting tutor verification locks double entry, survives cold stores, resists stale drafts, and unlocks only on info_required', async () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+
+    const regReq = new NextRequest('http://localhost:3000/api/auth/register/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Mercy Wambui',
+        email: 'mercy.wambui@example.com',
+        phone: '+254733445566',
+        password: 'Password123!',
+        teachingType: 'Academic School',
+        primarySubject: 'Biology',
+      }),
+    })
+    const regRes = await registerTutorPost(regReq)
+    assert.equal(regRes.status, 201)
+    const regCookie = (regRes.headers.get('set-cookie') || '').split(';')[0]?.replace('nexus_session=', '') || ''
+    const { user: tutorApplicant } = (await regRes.json()) as { user: { id: string } }
+
+    const submitPayload = {
+      fullLegalName: 'Mercy Wambui',
+      email: 'mercy.wambui@example.com',
+      phone: '+254733445566',
+      residentialAddress: 'Westlands, Nairobi',
+      idNumber: '33445566',
+      teachingType: 'Academic School',
+      teachesMinors: true,
+      experienceYears: 4,
+      qualificationsSummary: 'BEd Biology, Kenyatta University',
+      referencesSummary: 'Principal Njoroge, Alliance High',
+      subjects: ['Biology'],
+      levels: ['Senior School'],
+      submitNow: true,
+      newDocuments: [
+        { kind: 'national_id', fileName: 'id-mercy.pdf', mimeType: 'application/pdf', sizeBytes: 120000 },
+      ],
+    }
+
+    const submitReq = new NextRequest('http://localhost:3000/api/tutor/application', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `nexus_session=${regCookie}`,
+      },
+      body: JSON.stringify(submitPayload),
+    })
+    const submitRes = await tutorAppPost(submitReq)
+    assert.equal(submitRes.status, 200)
+    const { application: submittedApp } = (await submitRes.json()) as {
+      application: { id: string; status: string }
+    }
+    assert.equal(submittedApp.status, 'submitted')
+
+    const submittedCookie =
+      (submitRes.headers.get('set-cookie') || '').split(';')[0]?.replace('nexus_session=', '') || ''
+    const decodedSubmitted = verifySessionToken(submittedCookie)
+    assert.equal(decodedSubmitted?.applicationId, submittedApp.id)
+    assert.equal(decodedSubmitted?.applicationStatus, 'submitted')
+
+    // Re-submitting while awaiting admin review is blocked to prevent double entry
+    const doubleReq = new NextRequest('http://localhost:3000/api/tutor/application', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `nexus_session=${submittedCookie}`,
+      },
+      body: JSON.stringify(submitPayload),
+    })
+    const doubleRes = await tutorAppPost(doubleReq)
+    assert.equal(doubleRes.status, 400)
+
+    // Cold-store request using submittedCookie restores status === 'submitted' (never reverts to 'draft')
+    resetStoreForTests()
+    const coldCheckReq = new NextRequest('http://localhost:3000/tutor/application', {
+      headers: { Cookie: `nexus_session=${submittedCookie}` },
+    })
+    const coldUser = await getAuthenticatedUser(coldCheckReq)
+    assert.equal(coldUser?.id, tutorApplicant.id)
+    const coldApp = getTutorApplicationForUser(tutorApplicant.id)
+    assert.equal(coldApp?.status, 'submitted')
+
+    // Stale Firestore 'draft' payload does not downgrade 'submitted', and duplicate draft gets deduplicated
+    hydrateStoreFromFirestore({
+      user: coldUser!,
+      payload: {
+        tutorApplications: [
+          {
+            id: submittedApp.id,
+            userId: tutorApplicant.id,
+            status: 'draft',
+            fullLegalName: 'Mercy Wambui',
+            email: 'mercy.wambui@example.com',
+          },
+          {
+            id: 'app-extra-stub',
+            userId: tutorApplicant.id,
+            status: 'draft',
+            fullLegalName: 'Mercy Wambui',
+            email: 'mercy.wambui@example.com',
+          },
+        ],
+      },
+    })
+    assert.equal(getTutorApplicationForUser(tutorApplicant.id)?.status, 'submitted')
+
+    // Admin requesting info unlocks editing and allows resubmission
+    reviewTutorApplication({
+      applicationId: submittedApp.id,
+      admin,
+      status: 'info_required',
+      reviewerNotes: 'Please attach your TSC certificate.',
+      identityVerified: true,
+      qualificationsVerified: false,
+      safeguardingVerified: false,
+    })
+    assert.equal(getTutorApplicationForUser(tutorApplicant.id)?.status, 'info_required')
+
+    const resubmitReq = new NextRequest('http://localhost:3000/api/tutor/application', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `nexus_session=${submittedCookie}`,
+      },
+      body: JSON.stringify({
+        ...submitPayload,
+        tscNumber: 'TSC-998877',
+      }),
+    })
+    const resubmitRes = await tutorAppPost(resubmitReq)
+    assert.equal(resubmitRes.status, 200)
+    const { application: resubmitted } = (await resubmitRes.json()) as { application: { status: string } }
+    assert.equal(resubmitted.status, 'submitted')
   })
 })

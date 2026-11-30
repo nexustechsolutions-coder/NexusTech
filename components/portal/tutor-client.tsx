@@ -153,7 +153,16 @@ export function TutorApplicationClient({
 
   useEffect(() => {
     if (!initialApp) return
-    setApp(initialApp)
+    setApp((prev) => {
+      if (
+        prev &&
+        initialApp.status === 'draft' &&
+        (prev.status === 'submitted' || prev.status === 'under_review' || prev.status === 'approved')
+      ) {
+        return prev
+      }
+      return initialApp
+    })
     setFullLegalName((prev) => prev || initialApp.fullLegalName)
     setEmail((prev) => prev || initialApp.email)
     setPhone((prev) => prev || initialApp.phone)
@@ -167,7 +176,7 @@ export function TutorApplicationClient({
     if (initialApp.experienceYears > 0) setExperienceYears(initialApp.experienceYears)
     if (initialApp.subjects.length > 0) setSubjects(initialApp.subjects)
     if (initialApp.levels.length > 0) setLevels(initialApp.levels)
-    if (initialApp.status === 'approved') {
+    if (initialApp.status === 'approved' || initialApp.status === 'submitted' || initialApp.status === 'under_review') {
       setEditingSubmitted(false)
     }
   }, [initialApp])
@@ -293,12 +302,15 @@ export function TutorApplicationClient({
       setQueuedDocs([])
       setDocFileName('')
       setEditingSubmitted(false)
-      await syncNowToFirestore().catch(() => {})
       setMsg(
         submitNow
-          ? 'Application submitted! Administrators can now review and approve your tutor profile.'
+          ? 'Application submitted! Your verification details are now in the Administrator Review stage.'
           : 'Draft saved.',
       )
+      if (submitNow && typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      }
+      await syncNowToFirestore().catch(() => {})
       router.refresh()
     } catch {
       setErr('Unable to save your application right now. Please try again.')
@@ -309,8 +321,10 @@ export function TutorApplicationClient({
 
   const status = app?.status || 'draft'
   const isApproved = status === 'approved'
+  const isRejected = status === 'rejected'
   const isPendingReview = status === 'submitted' || status === 'under_review'
-  const showForm = !isApproved && (!isPendingReview || editingSubmitted)
+  const isInfoRequired = status === 'info_required'
+  const showForm = status === 'draft' || isInfoRequired || (isRejected && editingSubmitted)
 
   const currentStep = isApproved ? 4 : isPendingReview ? 3 : 2
   const steps = [
@@ -419,21 +433,32 @@ export function TutorApplicationClient({
         </div>
       )}
 
-      {isPendingReview && !editingSubmitted && (
+      {isPendingReview && (
         <div className="flex flex-col gap-4 rounded-2xl border border-primary/30 bg-primary/5 p-6">
           <div className="flex items-start gap-3">
             <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-primary" aria-hidden="true" />
             <div>
-              <h2 className="text-lg font-bold">Application Submitted — Awaiting Administrator Review</h2>
+              <h2 className="text-lg font-bold">
+                {status === 'under_review'
+                  ? 'Under Administrator Review'
+                  : 'Application Submitted — Awaiting Administrator Review'}
+              </h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Your verification credentials are now in the platform Admin Queue. An administrator will verify your identity, qualifications, and safeguarding details, approve your Tutor Portal access, and send your revenue-sharing agreement.
+                Your verification form has been submitted and locked to prevent duplicate entries. An administrator is reviewing your identity, qualifications, and safeguarding details and will approve your Tutor Portal access once verified.
               </p>
             </div>
           </div>
-          <div className="grid gap-3 rounded-xl border bg-card p-4 text-sm sm:grid-cols-2">
+          <div className="grid gap-3 rounded-xl border bg-card p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <p className="text-xs text-muted-foreground">Legal Name</p>
               <p className="font-medium">{app?.fullLegalName}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Email & Phone</p>
+              <p className="font-medium">
+                {app?.email}
+                {app?.phone ? ` · ${app.phone}` : ''}
+              </p>
             </div>
             <div>
               <p className="text-xs text-muted-foreground">Teaching Category</p>
@@ -442,6 +467,10 @@ export function TutorApplicationClient({
             <div>
               <p className="text-xs text-muted-foreground">Subjects</p>
               <p className="font-medium">{app?.subjects.join(', ') || '—'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Education Levels</p>
+              <p className="font-medium">{app?.levels.join(', ') || '—'}</p>
             </div>
             <div>
               <p className="text-xs text-muted-foreground">Uploaded Documents</p>
@@ -453,8 +482,43 @@ export function TutorApplicationClient({
               <RefreshCw className={`size-3.5 ${checkingStatus ? 'animate-spin' : ''}`} aria-hidden="true" />
               {checkingStatus ? 'Checking...' : 'Refresh Verification Status'}
             </Button>
-            <Button type="button" variant="outline" onClick={() => setEditingSubmitted(true)}>
-              Update Submitted Details
+            <Link
+              href="/tutor/messages"
+              className="inline-flex items-center gap-2 rounded-lg border bg-card px-4 py-2 text-sm font-medium hover:bg-muted"
+            >
+              <MessageSquare className="size-4" aria-hidden="true" />
+              Contact Admin Support
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {isInfoRequired && (
+        <div className="flex items-start gap-3 rounded-2xl border border-warning/40 bg-warning/10 p-5 text-sm">
+          <AlertCircle className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">Additional Information Requested by Administrator</p>
+            <p className="mt-1 text-muted-foreground">
+              {app?.reviewerNotes || 'Please review your verification details below, update any missing credentials, and resubmit for review.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {isRejected && !editingSubmitted && (
+        <div className="flex flex-col gap-4 rounded-2xl border border-destructive/30 bg-destructive/10 p-6">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 size-6 shrink-0 text-destructive" aria-hidden="true" />
+            <div>
+              <h2 className="text-lg font-bold">Application Not Approved</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {app?.reviewerNotes || 'Your application was not approved in its current form. Review the feedback and update your verification details to reapply.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Button type="button" onClick={() => setEditingSubmitted(true)}>
+              Revise & Reapply
             </Button>
           </div>
         </div>

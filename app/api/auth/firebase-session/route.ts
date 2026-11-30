@@ -8,7 +8,7 @@ import {
   signSessionToken,
   verifySessionToken,
 } from '@/lib/server/auth'
-import { getAuthenticatedUser, upsertFirebaseUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getTutorApplicationForUser, upsertFirebaseUser } from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
 import { getStore } from '@/lib/server/store'
 import type { TutorApplication } from '@/lib/types'
@@ -90,8 +90,7 @@ export async function POST(req: NextRequest) {
       linkFromUserId,
     })
 
-    const store = getStore()
-    const tutorApp = store.tutorApplications.find((a) => a.userId === user.id)
+    const tutorApp = getTutorApplicationForUser(user.id)
     const hasTutorApplication = Boolean(tutorApp)
 
     const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
@@ -104,6 +103,8 @@ export async function POST(req: NextRequest) {
             intendedRole: 'tutor' as const,
             teachingType: tutorApp?.teachingType,
             primarySubject: tutorApp?.subjects[0],
+            applicationId: tutorApp?.id,
+            applicationStatus: tutorApp?.status,
           }
         : {}),
     })

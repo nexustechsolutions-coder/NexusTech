@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { buildSessionCookieHeader, sanitizeUser, signSessionToken } from '@/lib/server/auth'
-import { getAuthenticatedUser, hydrateStoreFromFirestore, upsertFirebaseUser } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getTutorApplicationForUser,
+  hydrateStoreFromFirestore,
+  upsertFirebaseUser,
+} from '@/lib/server/domain'
 import { verifyFirebaseIdToken } from '@/lib/server/firebase-token'
-import { getStore } from '@/lib/server/store'
 
 export async function POST(req: NextRequest) {
   try {
@@ -23,8 +27,7 @@ export async function POST(req: NextRequest) {
     hydrateStoreFromFirestore({ payload, user })
 
     if (user) {
-      const store = getStore()
-      const tutorApp = store.tutorApplications.find((a) => a.userId === user!.id)
+      const tutorApp = getTutorApplicationForUser(user.id)
       const refreshedToken = signSessionToken(user.id, user.activeRole, undefined, {
         email: user.email,
         fullName: user.fullName,
@@ -35,6 +38,8 @@ export async function POST(req: NextRequest) {
               intendedRole: 'tutor' as const,
               teachingType: tutorApp.teachingType,
               primarySubject: tutorApp.subjects[0],
+              applicationId: tutorApp.id,
+              applicationStatus: tutorApp.status,
             }
           : {}),
       })

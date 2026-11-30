@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSessionCookieHeader, checkRateLimit, sanitizeUser, signSessionToken } from '@/lib/server/auth'
-import { authenticateUser, getAuthenticatedUser } from '@/lib/server/domain'
+import { authenticateUser, getAuthenticatedUser, getTutorApplicationForUser } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 const loginSchema = z.object({
@@ -31,8 +31,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Please enter a valid email and password.' }, { status: 400 })
     }
     const user = authenticateUser(parsed.data.email, parsed.data.password)
-    const store = getStore()
-    const tutorApp = store.tutorApplications.find((a) => a.userId === user.id)
+    const tutorApp = getTutorApplicationForUser(user.id)
     const hasTutorApplication = Boolean(tutorApp)
     const token = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
@@ -44,6 +43,8 @@ export async function POST(req: NextRequest) {
             intendedRole: 'tutor' as const,
             teachingType: tutorApp?.teachingType,
             primarySubject: tutorApp?.subjects[0],
+            applicationId: tutorApp?.id,
+            applicationStatus: tutorApp?.status,
           }
         : {}),
     })

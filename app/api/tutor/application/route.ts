@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { buildSessionCookieHeader, signSessionToken } from '@/lib/server/auth'
 import { getAuthenticatedUser, upsertTutorApplication } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
@@ -72,7 +73,22 @@ export async function POST(req: NextRequest) {
     }
 
     const application = upsertTutorApplication(user.id, input)
-    return NextResponse.json({ application })
+    const res = NextResponse.json({ application })
+    if (!user.roles.includes('admin')) {
+      const updatedToken = signSessionToken(user.id, user.activeRole, undefined, {
+        email: user.email,
+        fullName: user.fullName,
+        phone: application.phone || user.phone,
+        roles: user.roles,
+        ...(!user.roles.includes('tutor') ? { intendedRole: 'tutor' as const } : {}),
+        teachingType: application.teachingType,
+        primarySubject: application.subjects[0],
+        applicationId: application.id,
+        applicationStatus: application.status,
+      })
+      res.headers.set('Set-Cookie', buildSessionCookieHeader(updatedToken, req))
+    }
+    return res
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Unable to save tutor application.' },
