@@ -872,29 +872,41 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void testConnection()
 
-    // Hydrate public catalog on boot
-    void (async () => {
-      try {
-        const publicData = await fetchPublicCatalogFromFirestore()
-        if (
-          (publicData.courses && publicData.courses.length > 0) ||
-          (publicData.tutorProfiles && publicData.tutorProfiles.length > 0) ||
-          publicData.settings
-        ) {
-          const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
-          const res = await nativeFetch('/api/sync/hydrate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(publicData),
-          })
-          if (res.ok) {
-            routerRef.current.refresh()
+    const isAuthFormRoute = (pathname: string) =>
+      pathname === '/login' ||
+      pathname.startsWith('/register') ||
+      pathname === '/forgot-password' ||
+      pathname === '/reset-password' ||
+      pathname === '/verify-email'
+
+    // Hydrate public catalog on boot (skip on auth forms so background refreshes never interrupt typing)
+    if (typeof window === 'undefined' || !isAuthFormRoute(window.location.pathname)) {
+      void (async () => {
+        try {
+          const publicData = await fetchPublicCatalogFromFirestore()
+          if (
+            (publicData.courses && publicData.courses.length > 0) ||
+            (publicData.tutorProfiles && publicData.tutorProfiles.length > 0) ||
+            publicData.settings
+          ) {
+            const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+            const res = await nativeFetch('/api/sync/hydrate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(publicData),
+            })
+            if (
+              res.ok &&
+              (typeof window === 'undefined' || !isAuthFormRoute(window.location.pathname))
+            ) {
+              routerRef.current.refresh()
+            }
           }
+        } catch {
+          // Non-fatal on initial boot before data is seeded
         }
-      } catch {
-        // Non-fatal on initial boot before data is seeded
-      }
-    })()
+      })()
+    }
 
     const unsubscribe = onIdTokenChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser)
@@ -942,7 +954,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           syncedUidRef.current = fbUser.uid
           try {
             const hydrated = await hydrateForUser(fbUser)
-            routerRef.current.refresh()
+            if (typeof window === 'undefined' || !isAuthFormRoute(window.location.pathname)) {
+              routerRef.current.refresh()
+            }
             if (typeof window !== 'undefined' && !hydrated.user.roles.includes('admin')) {
               if (
                 window.location.pathname.startsWith('/student') &&

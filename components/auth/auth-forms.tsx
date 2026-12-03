@@ -26,6 +26,15 @@ function isValidEmailFormat(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
 }
 
+function preventEnterSubmit(e: React.KeyboardEvent<HTMLFormElement>) {
+  if (e.key !== 'Enter') return
+  const target = e.target as HTMLElement | null
+  const tag = target?.tagName
+  if (tag === 'INPUT' || tag === 'SELECT') {
+    e.preventDefault()
+  }
+}
+
 function isValidPhoneFormat(phone: string): boolean {
   const trimmed = phone.trim()
   if (!/^[+0-9()\-\s]{7,24}$/.test(trimmed)) return false
@@ -469,7 +478,7 @@ export function StudentRegisterForm() {
         <div className="grow border-t" />
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+      <form onSubmit={handleSubmit} onKeyDown={preventEnterSubmit} className="flex flex-col gap-4" noValidate>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="stu-name" className="text-sm font-medium">
             Full name <span className="text-destructive">*</span>
@@ -820,7 +829,7 @@ export function TutorRegisterForm() {
         <div className="grow border-t" />
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+      <form onSubmit={handleSubmit} onKeyDown={preventEnterSubmit} className="flex flex-col gap-4" noValidate>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="tut-name" className="text-sm font-medium">
             Full legal name <span className="text-destructive">*</span>
