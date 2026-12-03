@@ -17,6 +17,8 @@ import { calculateCommission } from '@/lib/finance/commission'
 import {
   getRawSessionToken,
   getSessionCookieToken,
+  hasAnyRole,
+  isEmailVerifiedOrAdmin,
   signSessionToken,
   verifySessionToken,
 } from '@/lib/server/auth'
@@ -1807,5 +1809,230 @@ describe('Nexus E-Learning Critical Workflows', () => {
     })
     assert.equal(isVerifiedTutorAccount(pendingTutor, store), false)
     assert.equal(fs.existsSync(path.join('/tmp', 'nexus-elearning-test-state.json')), true)
+  })
+
+  it('28. Email verification gate, single-UID Firebase sync, minor guardian onboarding, and private tutor intent hydration', async () => {
+    const store = resetStoreForTests()
+
+    // Unverified non-admin Firebase user is stored as pending_verification and blocked from mutating APIs
+    const unverifiedStudent = upsertFirebaseUser({
+      uid: 'fb-unverified-stu-1',
+      email: 'unverified.student@example.com',
+      fullName: 'Naomi Wanjiru',
+      emailVerified: false,
+      educationLevel: 'Junior School',
+      isMinor: true,
+      guardianName: 'Joseph Wanjiru',
+      guardianRelationship: 'Parent',
+      guardianPhone: '+254711000222',
+      guardianEmail: 'joseph@example.com',
+      guardianConsent: true,
+    })
+    assert.equal(unverifiedStudent.id, 'fb-unverified-stu-1')
+    assert.equal(unverifiedStudent.emailVerified, false)
+    assert.equal(unverifiedStudent.accountStatus, 'pending_verification')
+    assert.equal(isEmailVerifiedOrAdmin(unverifiedStudent), false)
+    assert.equal(hasAnyRole(unverifiedStudent, ['student']), false)
+
+    const sp = store.studentProfiles.find((p) => p.userId === 'fb-unverified-stu-1')
+    assert.ok(sp)
+    assert.equal(sp.educationLevel, 'Junior School')
+    assert.equal(sp.isMinor, true)
+    assert.equal(sp.guardian?.fullName, 'Joseph Wanjiru')
+    assert.equal(sp.guardian?.consentGranted, true)
+
+    // Unverified tutor cannot submit verification application yet
+    const unverifiedTutor = upsertFirebaseUser({
+      uid: 'fb-unverified-tut-1',
+      email: 'unverified.tutor@example.com',
+      fullName: 'Caleb Kiprono',
+      emailVerified: false,
+      intendedRole: 'tutor',
+      teachingType: 'Academic School',
+      primarySubject: 'Physics',
+    })
+    assert.equal(unverifiedTutor.accountStatus, 'pending_verification')
+    assert.equal(isEmailVerifiedOrAdmin(unverifiedTutor), false)
+
+    const blockedAppRes = await tutorAppPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/application', unverifiedTutor.id, 'student', {
+        fullLegalName: 'Caleb Kiprono',
+        email: unverifiedTutor.email,
+        phone: '+254722123456',
+        submitNow: false,
+      }),
+    )
+    assert.equal(blockedAppRes.status, 403)
+    const blockedJson = (await blockedAppRes.json()) as { code?: string }
+    assert.equal(blockedJson.code, 'EMAIL_NOT_VERIFIED')
+
+    // Re-syncing after email verification transitions cleanly to active without duplicating user records
+    const verifiedTutor = upsertFirebaseUser({
+      uid: 'fb-unverified-tut-1',
+      email: 'unverified.tutor@example.com',
+      fullName: 'Caleb Kiprono',
+      emailVerified: true,
+    })
+    assert.equal(verifiedTutor.id, 'fb-unverified-tut-1')
+    assert.equal(verifiedTutor.emailVerified, true)
+    assert.equal(verifiedTutor.accountStatus, 'active')
+    assert.equal(isEmailVerifiedOrAdmin(verifiedTutor), true)
+    assert.equal(store.users.filter((u) => u.id === 'fb-unverified-tut-1').length, 1)
+
+    // Cold-start hydration restores tutor onboarding draft from userPrivate hints
+    resetStoreForTests()
+    const coldTutor = upsertFirebaseUser({
+      uid: 'fb-cold-tutor-hints-2',
+      email: 'cold.hints.tutor@example.com',
+      fullName: 'Beatrice Achieng',
+      emailVerified: true,
+    })
+    hydrateStoreFromFirestore({
+      user: coldTutor,
+      payload: {
+        userPublic: {
+          uid: 'fb-cold-tutor-hints-2',
+          roles: ['student'],
+          activeRole: 'student',
+          emailVerified: true,
+          accountStatus: 'active',
+          isSuspended: false,
+        },
+        userPrivate: {
+          phone: '+254799887766',
+          intendedRole: 'tutor',
+          teachingType: 'University / Tertiary',
+          primarySubject: 'Computer Science',
+        },
+      },
+    })
+    const hydratedDraft = getTutorApplicationForUser(coldTutor.id)
+    assert.ok(hydratedDraft)
+    assert.equal(hydratedDraft.status, 'draft')
+    assert.equal(hydratedDraft.phone, '+254799887766')
+    assert.equal(hydratedDraft.teachingType, 'University / Tertiary')
+    assert.deepEqual(hydratedDraft.subjects, ['Computer Science'])
+
+    // Legacy local login enforces emailVerified
+    const localUser = registerAccount({
+      fullName: 'Unverified Local',
+      email: 'local.unverified@example.com',
+      password: 'Password123!',
+    })
+    localUser.emailVerified = false
+    localUser.accountStatus = 'pending_verification'
+    const unverifiedLoginRes = await loginPost(
+      new NextRequest('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'local.unverified@example.com', password: 'Password123!' }),
+      }),
+    )
+    assert.equal(unverifiedLoginRes.status, 403)
+    const loginErr = (await unverifiedLoginRes.json()) as { code?: string }
+    assert.equal(loginErr.code, 'EMAIL_NOT_VERIFIED')
+  })
+
+  it('29. Tutor verification validates phone/ID formats, secures document storage paths, and returns signed docTokens', async () => {
+    resetStoreForTests()
+    const applicant = upsertFirebaseUser({
+      uid: 'fb-val-tutor-1',
+      email: 'val.tutor@example.com',
+      fullName: 'Victor Otieno',
+      emailVerified: true,
+      intendedRole: 'tutor',
+    })
+
+    // Invalid phone number rejected
+    assert.throws(
+      () =>
+        upsertTutorApplication(applicant.id, {
+          fullLegalName: 'Victor Otieno',
+          email: applicant.email,
+          phone: '123',
+          residentialAddress: 'Kilimani, Nairobi',
+          idNumber: '28123456',
+          teachingType: 'Academic School',
+          teachesMinors: false,
+          experienceYears: 3,
+          qualificationsSummary: 'BEd Mathematics',
+          referencesSummary: 'Principal Kamau',
+          subjects: ['Mathematics'],
+          levels: ['Senior School'],
+          submitNow: true,
+        }),
+      /valid phone number/i,
+    )
+
+    // Invalid National ID / Passport rejected
+    assert.throws(
+      () =>
+        upsertTutorApplication(applicant.id, {
+          fullLegalName: 'Victor Otieno',
+          email: applicant.email,
+          phone: '+254712345678',
+          residentialAddress: 'Kilimani, Nairobi',
+          idNumber: '12',
+          teachingType: 'Academic School',
+          teachesMinors: false,
+          experienceYears: 3,
+          qualificationsSummary: 'BEd Mathematics',
+          referencesSummary: 'Principal Kamau',
+          subjects: ['Mathematics'],
+          levels: ['Senior School'],
+          submitNow: true,
+        }),
+      /National ID or Passport/i,
+    )
+
+    // Path traversal storagePath is neutralized; valid Firebase Storage path is preserved and signed token returned
+    const validRes = await tutorAppPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/application', applicant.id, 'student', {
+        fullLegalName: 'Victor Otieno',
+        email: applicant.email,
+        phone: '+254712345678',
+        residentialAddress: 'Kilimani, Nairobi',
+        idNumber: 'A28123456',
+        teachingType: 'Academic School',
+        teachesMinors: true,
+        tscNumber: 'TSC-112233',
+        experienceYears: 5,
+        qualificationsSummary: 'BEd Mathematics & Physics',
+        referencesSummary: 'Principal Wanjiku',
+        subjects: ['Mathematics'],
+        levels: ['Senior School'],
+        submitNow: true,
+        newDocuments: [
+          {
+            kind: 'national_id',
+            fileName: 'national-id.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 245000,
+            storagePath: 'tutor-verification/fb-val-tutor-1/app-1/id.pdf',
+          },
+          {
+            kind: 'certificate',
+            fileName: 'degree.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 180000,
+            storagePath: '../../etc/passwd',
+          },
+        ],
+      }),
+    )
+    assert.equal(validRes.status, 200)
+    const body = (await validRes.json()) as {
+      application: { status: string; documents: { id: string; storagePath: string }[] }
+      docTokens: Record<string, string>
+    }
+    assert.equal(body.application.status, 'submitted')
+    assert.equal(body.application.documents.length, 2)
+    assert.equal(
+      body.application.documents[0]!.storagePath,
+      'tutor-verification/fb-val-tutor-1/app-1/id.pdf',
+    )
+    assert.equal(body.application.documents[1]!.storagePath.includes('..'), false)
+    assert.ok(body.docTokens[body.application.documents[0]!.id])
+    assert.ok(body.docTokens[body.application.documents[1]!.id])
   })
 })

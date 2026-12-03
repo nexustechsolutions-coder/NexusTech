@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
       email: user.email,
       fullName: user.fullName,
       roles: user.roles,
+      emailVerified: user.emailVerified,
     })
     const res = NextResponse.json({ user: sanitizeUser(user), token }, { status: 201 })
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token, req))

@@ -17,11 +17,12 @@ export async function POST(req: NextRequest) {
     const authHeader = req.headers.get('authorization') || ''
     const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
     if (!user && idToken) {
-      const decoded = await verifyFirebaseIdToken(idToken)
+      const decoded = await verifyFirebaseIdToken(idToken, { allowUnverified: true })
       user = upsertFirebaseUser({
         uid: decoded.uid,
         email: decoded.email,
         fullName: decoded.name,
+        emailVerified: decoded.emailVerified,
       })
     }
 
@@ -38,6 +39,7 @@ export async function POST(req: NextRequest) {
         fullName: user.fullName,
         phone: user.phone || tutorApp?.phone,
         roles: user.roles,
+        emailVerified: user.emailVerified,
         ...(tutorApp && !user.roles.includes('admin') && !user.roles.includes('tutor')
           ? {
               intendedRole: 'tutor' as const,

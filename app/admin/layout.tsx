@@ -11,6 +11,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!user) {
     redirect('/login?next=/admin/dashboard')
   }
+  if (user.emailVerified === false && !user.roles.includes('admin')) {
+    redirect('/verify-email')
+  }
   const store = getStore()
   const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
   if (!user.roles.includes('admin')) {

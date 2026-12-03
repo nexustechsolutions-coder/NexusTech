@@ -48,7 +48,10 @@ function decodeBase64UrlJson<T>(segment: string): T {
   return JSON.parse(json) as T
 }
 
-export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  options?: { allowUnverified?: boolean },
+): Promise<VerifiedFirebaseToken> {
   const projectId = firebaseConfig.projectId
   if (!projectId || projectId === 'remixed-project-id') {
     throw new Error('Firebase project is not configured.')
@@ -110,14 +113,17 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     throw new Error('Invalid Firebase token signature.')
   }
 
-  if (!payload.email || payload.email_verified !== true) {
+  if (!payload.email) {
+    throw new Error('An email address is required on the Firebase account.')
+  }
+  if (!options?.allowUnverified && payload.email_verified !== true) {
     throw new Error('A verified email address is required.')
   }
 
   return {
     uid: payload.sub,
     email: payload.email.toLowerCase(),
-    emailVerified: true,
+    emailVerified: payload.email_verified === true,
     name: payload.name,
     picture: payload.picture,
   }

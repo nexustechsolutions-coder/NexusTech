@@ -77,6 +77,7 @@ export type SessionPayload = {
   fullName?: string
   phone?: string
   roles?: AppRole[]
+  emailVerified?: boolean
   intendedRole?: 'student' | 'tutor'
   teachingType?: 'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages'
   primarySubject?: string
@@ -94,6 +95,7 @@ export function signSessionToken(
     fullName?: string
     phone?: string
     roles?: AppRole[]
+    emailVerified?: boolean
     intendedRole?: 'student' | 'tutor'
     teachingType?: SessionPayload['teachingType']
     primarySubject?: string
@@ -108,6 +110,7 @@ export function signSessionToken(
     ...(claims?.fullName ? { fullName: claims.fullName } : {}),
     ...(claims?.phone ? { phone: claims.phone } : {}),
     ...(claims?.roles && claims.roles.length > 0 ? { roles: claims.roles } : {}),
+    ...(typeof claims?.emailVerified === 'boolean' ? { emailVerified: claims.emailVerified } : {}),
     ...(claims?.intendedRole ? { intendedRole: claims.intendedRole } : {}),
     ...(claims?.teachingType ? { teachingType: claims.teachingType } : {}),
     ...(claims?.primarySubject ? { primarySubject: claims.primarySubject } : {}),
@@ -246,7 +249,12 @@ export function sanitizeUser(user: User): Omit<User, 'passwordHash'> {
   return safe
 }
 
-export function hasAnyRole(user: User | null, roles: AppRole[]): boolean {
+export function isEmailVerifiedOrAdmin(user: User | null): boolean {
   if (!user || user.isSuspended) return false
+  return user.emailVerified !== false || user.roles.includes('admin')
+}
+
+export function hasAnyRole(user: User | null, roles: AppRole[]): boolean {
+  if (!isEmailVerifiedOrAdmin(user) || !user) return false
   return roles.some((r) => user.roles.includes(r))
 }

@@ -1,0 +1,36 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedInVerified() && request.auth.token.email == 'nexustech8601@gmail.com';
+    }
+
+    match /tutor-verification/{userId}/{applicationId}/{fileName} {
+      allow read: if isSignedInVerified() && (request.auth.uid == userId || isPlatformAdmin());
+      allow write: if isSignedInVerified() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 15 * 1024 * 1024 &&
+        request.resource.contentType.matches('^(application/pdf|image/(jpeg|png|webp)|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document)$');
+    }
+
+    match /profile-photos/{userId}/{fileName} {
+      allow read: if isSignedInVerified() && (request.auth.uid == userId || isPlatformAdmin());
+      allow write: if isSignedInVerified() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('^image/(jpeg|png|webp)$');
+    }
+  }
+}

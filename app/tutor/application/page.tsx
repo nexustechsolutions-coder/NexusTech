@@ -13,6 +13,9 @@ export const dynamic = 'force-dynamic'
 export default async function TutorApplicationPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
+  if (user.emailVerified === false && !user.roles.includes('admin')) {
+    redirect('/verify-email?registered=tutor')
+  }
 
   const store = getStore()
   const application = getTutorApplicationForUser(user.id, user.firebaseUid)

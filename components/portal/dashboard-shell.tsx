@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Award,
   BarChart3,
@@ -150,11 +150,17 @@ export function DashboardShell({
   children: React.ReactNode
 }) {
   const pathname = usePathname()
-  const { signOutFirebase } = useFirebase()
+  const { authReady, firebaseUser, signOutFirebase } = useFirebase()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
   const [notifications, setNotifications] = useState(initialNotifications)
   const [switchingRole, setSwitchingRole] = useState(false)
+
+  useEffect(() => {
+    if (authReady && firebaseUser && !firebaseUser.emailVerified && role !== 'admin') {
+      window.location.replace('/verify-email')
+    }
+  }, [authReady, firebaseUser, role])
 
   const navItems = role === 'admin' ? ADMIN_NAV : role === 'tutor' ? TUTOR_NAV : STUDENT_NAV
   const roleLabel =
@@ -400,11 +406,17 @@ export function TutorVerificationShell({
   children: React.ReactNode
 }) {
   const pathname = usePathname()
-  const { signOutFirebase } = useFirebase()
+  const { authReady, firebaseUser, signOutFirebase } = useFirebase()
   const [notifOpen, setNotifOpen] = useState(false)
   const [notifications, setNotifications] = useState(initialNotifications)
   const unreadCount = notifications.filter((n) => !n.readAt).length
   const isSupportView = pathname.startsWith('/tutor/messages')
+
+  useEffect(() => {
+    if (authReady && firebaseUser && !firebaseUser.emailVerified) {
+      window.location.replace('/verify-email')
+    }
+  }, [authReady, firebaseUser])
 
   async function markAllRead() {
     await fetch('/api/notifications', { method: 'PATCH' })

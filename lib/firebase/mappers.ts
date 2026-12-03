@@ -50,15 +50,29 @@ export function clampStrList(value: unknown, maxItems: number, maxItemLen = 120)
 export function toFirestoreUserPublic(user: User, ts: FieldValue, isCreate: boolean) {
   const roles = Array.isArray(user.roles) && user.roles.length > 0 ? user.roles.slice(0, 3) : ['student']
   const activeRole = roles.includes(user.activeRole) ? user.activeRole : roles[0]
+  const emailVerified = Boolean(user.emailVerified)
+  const accountStatus = user.isSuspended
+    ? 'suspended'
+    : emailVerified
+      ? 'active'
+      : 'pending_verification'
   return {
     uid: clampId(user.id),
     fullName: clampNonEmptyStr(user.fullName, 120, 'Learner'),
     roles,
     activeRole,
     isSuspended: Boolean(user.isSuspended),
+    emailVerified,
+    accountStatus,
     ...(isCreate ? { createdAt: ts } : {}),
     updatedAt: ts,
   }
+}
+
+export interface UserPrivateOnboardingHints {
+  intendedRole?: 'student' | 'tutor'
+  teachingType?: TutorApplication['teachingType']
+  primarySubject?: string
 }
 
 export function toFirestoreUserPrivate(
@@ -66,6 +80,7 @@ export function toFirestoreUserPrivate(
   profile: StudentProfile | undefined,
   ts: FieldValue,
   isCreate: boolean,
+  onboardingHints?: UserPrivateOnboardingHints,
 ) {
   return {
     userId: clampId(user.id),
@@ -74,6 +89,11 @@ export function toFirestoreUserPrivate(
     educationLevel: profile?.educationLevel || 'Senior School',
     isMinor: Boolean(profile?.isMinor),
     ...(profile?.guardian ? { guardian: profile.guardian } : {}),
+    ...(onboardingHints?.intendedRole ? { intendedRole: onboardingHints.intendedRole } : {}),
+    ...(onboardingHints?.teachingType ? { teachingType: onboardingHints.teachingType } : {}),
+    ...(onboardingHints?.primarySubject
+      ? { primarySubject: clampStr(onboardingHints.primarySubject, 120) }
+      : {}),
     ...(isCreate ? { createdAt: ts } : {}),
     updatedAt: ts,
   }

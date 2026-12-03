@@ -176,7 +176,11 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           ...(payload.phone ? { phone: payload.phone } : {}),
           roles,
           activeRole,
-          emailVerified: true,
+          emailVerified: isBootstrappedAdmin || payload.emailVerified !== false,
+          accountStatus:
+            isBootstrappedAdmin || payload.emailVerified !== false
+              ? 'active'
+              : 'pending_verification',
           isSuspended: false,
           createdAt: new Date().toISOString(),
         }
@@ -279,6 +283,17 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           }
         }
       }
+      if (user && typeof payload.emailVerified === 'boolean') {
+        if (payload.emailVerified && user.emailVerified === false) {
+          user.emailVerified = true
+          user.accountStatus = user.isSuspended ? 'suspended' : 'active'
+          persistStore()
+        } else if (!payload.emailVerified && !user.roles.includes('admin') && user.emailVerified !== false) {
+          user.emailVerified = false
+          user.accountStatus = user.isSuspended ? 'suspended' : 'pending_verification'
+          persistStore()
+        }
+      }
       if (user && !user.isSuspended) return user
     }
   }
@@ -289,11 +304,12 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
   if (!fbToken) return null
 
   try {
-    const decoded = await verifyFirebaseIdToken(fbToken)
+    const decoded = await verifyFirebaseIdToken(fbToken, { allowUnverified: true })
     const user = upsertFirebaseUser({
       uid: decoded.uid,
       email: decoded.email,
       fullName: decoded.name,
+      emailVerified: decoded.emailVerified,
     })
     return user.isSuspended ? null : user
   } catch {
@@ -571,6 +587,28 @@ export function resetPasswordWithToken(token: string, newPassword: string): void
 
 // Tutor Applications & Verification -------------------------------------------
 
+function isValidPhoneValue(phone: string): boolean {
+  const trimmed = phone.trim()
+  if (!/^[+0-9()\-\s]{7,24}$/.test(trimmed)) return false
+  const digits = trimmed.replace(/\D/g, '')
+  return digits.length >= 9 && digits.length <= 15
+}
+
+function isValidNationalIdOrPassport(idNumber: string): boolean {
+  const trimmed = idNumber.trim()
+  if (!/^[A-Za-z0-9\-/ ]{5,24}$/.test(trimmed)) return false
+  const alnum = trimmed.replace(/[^A-Za-z0-9]/g, '')
+  return alnum.length >= 5 && alnum.length <= 20
+}
+
+function isSafeDocumentStoragePath(storagePath: string): boolean {
+  if (!storagePath || storagePath.includes('..') || storagePath.includes('\\')) return false
+  return (
+    storagePath.startsWith('tutor-verification/') ||
+    storagePath.startsWith('private/tutor-docs/')
+  )
+}
+
 export function upsertTutorApplication(
   userId: string,
   input: Omit<
@@ -585,23 +623,62 @@ export function upsertTutorApplication(
     | 'createdAt'
   > & {
     submitNow?: boolean
-    newDocuments?: { kind: TutorApplication['documents'][number]['kind']; fileName: string; mimeType: string; sizeBytes: number }[]
+    newDocuments?: {
+      kind: TutorApplication['documents'][number]['kind']
+      fileName: string
+      mimeType: string
+      sizeBytes: number
+      storagePath?: string
+    }[]
   },
+  firebaseUid?: string,
 ): TutorApplication {
+  if (input.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim())) {
+    throw new Error('Please enter a valid email address.')
+  }
+  if (input.phone.trim() && !isValidPhoneValue(input.phone)) {
+    throw new Error('Please enter a valid phone number (9 to 15 digits, e.g. +254712345678).')
+  }
+  if (input.idNumber.trim() && !isValidNationalIdOrPassport(input.idNumber)) {
+    throw new Error('Please enter a valid National ID or Passport number (5 to 20 letters/digits).')
+  }
+  if (input.tscNumber?.trim() && !/^[A-Za-z0-9\-/]{3,24}$/.test(input.tscNumber.trim())) {
+    throw new Error('TSC / licence number must be 3 to 24 letters, digits, or hyphens.')
+  }
+  if (
+    !Number.isInteger(input.experienceYears) ||
+    input.experienceYears < 0 ||
+    input.experienceYears > 60
+  ) {
+    throw new Error('Years of teaching experience must be a whole number between 0 and 60.')
+  }
+
   if (input.submitNow) {
     if (input.fullLegalName.trim().length < 2) throw new Error('Please enter your full legal name.')
-    if (!input.email.includes('@')) throw new Error('Please enter a valid email address.')
-    if (input.phone.trim().length < 5) throw new Error('Please enter a valid phone number.')
-    if (input.idNumber.trim().length < 3) throw new Error('Please enter your National ID or Passport number.')
-    if (input.residentialAddress.trim().length < 3) throw new Error('Please enter your residential address.')
-    if (input.qualificationsSummary.trim().length < 5) throw new Error('Please describe your academic qualifications and institutions.')
-    if (input.referencesSummary.trim().length < 5) throw new Error('Please list at least one professional referee.')
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim())) {
+      throw new Error('Please enter a valid email address.')
+    }
+    if (!isValidPhoneValue(input.phone)) {
+      throw new Error('Please enter a valid phone number (9 to 15 digits, e.g. +254712345678).')
+    }
+    if (!isValidNationalIdOrPassport(input.idNumber)) {
+      throw new Error('Please enter a valid National ID or Passport number (5 to 20 letters/digits).')
+    }
+    if (input.residentialAddress.trim().length < 5) {
+      throw new Error('Please enter your complete residential address (at least 5 characters).')
+    }
+    if (input.qualificationsSummary.trim().length < 5) {
+      throw new Error('Please describe your academic qualifications and institutions.')
+    }
+    if (input.referencesSummary.trim().length < 5) {
+      throw new Error('Please list at least one professional referee.')
+    }
     if (!input.subjects.length) throw new Error('Please select at least one teaching subject.')
     if (!input.levels.length) throw new Error('Please select at least one education level.')
   }
 
   const store = getStore()
-  let app = getTutorApplicationForUser(userId)
+  let app = getTutorApplicationForUser(userId, firebaseUid)
   if (!app) {
     app = {
       id: uuid('app'),
@@ -656,16 +733,30 @@ export function upsertTutorApplication(
 
   if (input.newDocuments?.length) {
     for (const d of input.newDocuments) {
-      app.documents.push({
-        id: uuid('doc'),
-        applicationId: app.id,
-        kind: d.kind,
-        fileName: d.fileName,
-        mimeType: d.mimeType,
-        sizeBytes: d.sizeBytes,
-        storagePath: `private/tutor-docs/${app.id}/${Date.now()}-${d.fileName}`,
-        uploadedAt: new Date().toISOString(),
-      })
+      const safeName = d.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'document'
+      const resolvedStoragePath =
+        d.storagePath && isSafeDocumentStoragePath(d.storagePath)
+          ? d.storagePath
+          : `private/tutor-docs/${app.id}/${Date.now()}-${safeName}`
+      const duplicate = app.documents.some(
+        (existingDoc) =>
+          existingDoc.storagePath === resolvedStoragePath ||
+          (existingDoc.kind === d.kind &&
+            existingDoc.fileName === d.fileName &&
+            existingDoc.sizeBytes === d.sizeBytes),
+      )
+      if (!duplicate) {
+        app.documents.push({
+          id: uuid('doc'),
+          applicationId: app.id,
+          kind: d.kind,
+          fileName: d.fileName,
+          mimeType: d.mimeType,
+          sizeBytes: d.sizeBytes,
+          storagePath: resolvedStoragePath,
+          uploadedAt: new Date().toISOString(),
+        })
+      }
     }
   }
 
@@ -2135,14 +2226,27 @@ export function upsertFirebaseUser(params: {
   email: string
   fullName?: string
   phone?: string
+  emailVerified?: boolean
   intendedRole?: 'student' | 'tutor'
   teachingType?: TutorApplication['teachingType']
   primarySubject?: string
+  educationLevel?: EducationLevel
+  isMinor?: boolean
+  guardianName?: string
+  guardianRelationship?: string
+  guardianPhone?: string
+  guardianEmail?: string
+  guardianConsent?: boolean
   linkFromUserId?: string
 }): User {
   const store = getStore()
   const email = params.email.trim().toLowerCase()
   const isBootstrappedAdmin = email === 'nexustech8601@gmail.com'
+  const resolvedEmailVerified = isBootstrappedAdmin ? true : params.emailVerified ?? true
+
+  if (params.intendedRole !== 'tutor' && params.isMinor && !params.guardianConsent) {
+    throw new Error('Guardian consent is required for learners under 18.')
+  }
 
   const matchedByAuthOrEmail = store.users.find(
     (u) => u.firebaseUid === params.uid || u.id === params.uid || u.email.toLowerCase() === email,
@@ -2186,7 +2290,7 @@ export function upsertFirebaseUser(params: {
       }
     }
 
-    // If a local password-created account links Google for the first time, align userId to Firebase UID
+    // If a local password-created account links Firebase for the first time, align userId to Firebase UID
     // so Firestore security rules (request.auth.uid == userId) work cleanly for all scoped records.
     if (!isBootstrappedAdmin && user.id.startsWith('usr-') && user.id !== params.uid) {
       const oldId = user.id
@@ -2224,9 +2328,23 @@ export function upsertFirebaseUser(params: {
     }
 
     user.firebaseUid = params.uid
-    user.emailVerified = true
+    if (isBootstrappedAdmin || resolvedEmailVerified) {
+      user.emailVerified = true
+    } else if (params.emailVerified === false) {
+      user.emailVerified = Boolean(user.emailVerified)
+    }
+    user.accountStatus = user.isSuspended
+      ? 'suspended'
+      : user.emailVerified
+        ? 'active'
+        : 'pending_verification'
+    user.updatedAt = new Date().toISOString()
+
     if (params.fullName && !user.fullName) {
       user.fullName = params.fullName.trim()
+    }
+    if (params.phone?.trim() && !user.phone) {
+      user.phone = params.phone.trim()
     }
     if (isBootstrappedAdmin && !user.roles.includes('admin')) {
       user.roles = [...user.roles, 'admin']
@@ -2249,10 +2367,13 @@ export function upsertFirebaseUser(params: {
   if (existingAdmin) {
     existingAdmin.firebaseUid = params.uid
     existingAdmin.emailVerified = true
+    existingAdmin.accountStatus = 'active'
+    existingAdmin.updatedAt = new Date().toISOString()
     persistStore()
     return existingAdmin
   }
 
+  const nowIso = new Date().toISOString()
   user = {
     id: userId,
     firebaseUid: params.uid,
@@ -2261,9 +2382,11 @@ export function upsertFirebaseUser(params: {
     ...(params.phone?.trim() ? { phone: params.phone.trim() } : {}),
     roles: isBootstrappedAdmin ? ['admin'] : ['student'],
     activeRole: isBootstrappedAdmin ? 'admin' : 'student',
-    emailVerified: true,
+    emailVerified: resolvedEmailVerified,
+    accountStatus: resolvedEmailVerified ? 'active' : 'pending_verification',
     isSuspended: false,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   }
   store.users.push(user)
 
@@ -2289,14 +2412,24 @@ export function upsertFirebaseUser(params: {
         identityVerified: false,
         qualificationsVerified: false,
         safeguardingVerified: false,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       })
     } else {
       store.studentProfiles.push({
         userId,
-        educationLevel: 'Senior School',
+        educationLevel: params.educationLevel || 'Senior School',
         learningInterests: ['Mathematics'],
-        isMinor: false,
+        isMinor: Boolean(params.isMinor),
+        guardian: params.isMinor
+          ? {
+              fullName: params.guardianName || '',
+              relationship: params.guardianRelationship || 'Parent / Guardian',
+              phone: params.guardianPhone || '',
+              email: params.guardianEmail || '',
+              consentGranted: Boolean(params.guardianConsent),
+              consentTimestamp: nowIso,
+            }
+          : undefined,
       })
     }
   }
@@ -2304,7 +2437,7 @@ export function upsertFirebaseUser(params: {
   addAuditLog({
     actorId: user.id,
     actorName: user.fullName,
-    action: 'GOOGLE_SIGN_IN',
+    action: 'FIREBASE_ACCOUNT_SYNC',
     entityType: 'user',
     entityId: user.id,
   })
@@ -2443,10 +2576,25 @@ export function hydrateStoreFromFirestore(params: {
       if (typeof pub.fullName === 'string' && pub.fullName.trim()) {
         params.user.fullName = pub.fullName.trim()
       }
+      if (typeof pub.emailVerified === 'boolean') {
+        params.user.emailVerified = Boolean(params.user.emailVerified || pub.emailVerified)
+      }
+      params.user.accountStatus = params.user.isSuspended
+        ? 'suspended'
+        : params.user.emailVerified
+          ? 'active'
+          : 'pending_verification'
     }
 
     if (p.userPrivate && typeof p.userPrivate === 'object') {
-      const priv = p.userPrivate as { phone?: string; educationLevel?: EducationLevel; isMinor?: boolean }
+      const priv = p.userPrivate as {
+        phone?: string
+        educationLevel?: EducationLevel
+        isMinor?: boolean
+        intendedRole?: 'student' | 'tutor'
+        teachingType?: TutorApplication['teachingType']
+        primarySubject?: string
+      }
       if (typeof priv.phone === 'string' && priv.phone.trim()) {
         params.user.phone = priv.phone.trim()
       }
@@ -2454,6 +2602,42 @@ export function hydrateStoreFromFirestore(params: {
       if (sp) {
         if (priv.educationLevel) sp.educationLevel = priv.educationLevel
         if (typeof priv.isMinor === 'boolean') sp.isMinor = priv.isMinor
+      } else if (priv.intendedRole !== 'tutor' && !isAdmin && !params.user.roles.includes('tutor')) {
+        store.studentProfiles.push({
+          userId: uid,
+          educationLevel: priv.educationLevel || 'Senior School',
+          learningInterests: ['Mathematics'],
+          isMinor: Boolean(priv.isMinor),
+        })
+      }
+      if (
+        priv.intendedRole === 'tutor' &&
+        !isAdmin &&
+        !params.user.roles.includes('tutor') &&
+        !getTutorApplicationForUser(uid, params.user.firebaseUid)
+      ) {
+        store.tutorApplications.push({
+          id: uuid('app'),
+          userId: uid,
+          fullLegalName: params.user.fullName,
+          email: params.user.email,
+          phone: params.user.phone || priv.phone?.trim() || '',
+          residentialAddress: '',
+          idNumber: '',
+          teachingType: priv.teachingType || 'Academic School',
+          teachesMinors: false,
+          experienceYears: 0,
+          qualificationsSummary: '',
+          referencesSummary: '',
+          subjects: priv.primarySubject?.trim() ? [priv.primarySubject.trim()] : [],
+          levels: [],
+          status: 'draft',
+          documents: [],
+          identityVerified: false,
+          qualificationsVerified: false,
+          safeguardingVerified: false,
+          createdAt: new Date().toISOString(),
+        })
       }
     }
 
@@ -2644,6 +2828,7 @@ export function exportSyncPayloadForUser(user: User) {
   const store = getStore()
   const isAdmin = user.roles.includes('admin')
   const uid = user.id
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
   const { passwordHash: _ignored, ...safeUser } = user
 
   return {
@@ -2653,64 +2838,64 @@ export function exportSyncPayloadForUser(user: User) {
           .filter((u) => u.id !== 'user-admin-01')
           .map(({ passwordHash: _ph, ...safe }) => safe)
       : undefined,
-    studentProfile: store.studentProfiles.find((s) => s.userId === uid),
+    studentProfile: store.studentProfiles.find((s) => userIds.has(s.userId)),
     tutorProfiles: isAdmin
       ? store.tutorProfiles
-      : store.tutorProfiles.filter((t) => t.userId === uid),
+      : store.tutorProfiles.filter((t) => userIds.has(t.userId)),
     tutorApplications: isAdmin
       ? store.tutorApplications
-      : store.tutorApplications.filter((a) => a.userId === uid),
-    courses: isAdmin ? store.courses : store.courses.filter((c) => c.tutorId === uid),
+      : store.tutorApplications.filter((a) => userIds.has(a.userId)),
+    courses: isAdmin ? store.courses : store.courses.filter((c) => userIds.has(c.tutorId)),
     courseResources: isAdmin
       ? store.courseResources
       : store.courseResources.filter((r) =>
-          store.courses.some((c) => c.id === r.courseId && c.tutorId === uid),
+          store.courses.some((c) => c.id === r.courseId && userIds.has(c.tutorId)),
         ),
     commissionAgreements: isAdmin
       ? store.commissionAgreements
-      : store.commissionAgreements.filter((a) => a.tutorId === uid),
+      : store.commissionAgreements.filter((a) => userIds.has(a.tutorId)),
     payments: isAdmin
       ? store.paymentTransactions
-      : store.paymentTransactions.filter((p) => p.studentId === uid),
+      : store.paymentTransactions.filter((p) => userIds.has(p.studentId)),
     enrollments: isAdmin
       ? store.enrollments
-      : store.enrollments.filter((e) => e.studentId === uid),
+      : store.enrollments.filter((e) => userIds.has(e.studentId)),
     tutorEarnings: isAdmin
       ? store.tutorEarnings
-      : store.tutorEarnings.filter((e) => e.tutorId === uid),
+      : store.tutorEarnings.filter((e) => userIds.has(e.tutorId)),
     liveClasses: isAdmin
       ? store.liveClasses
-      : store.liveClasses.filter((lc) => lc.tutorId === uid),
+      : store.liveClasses.filter((lc) => userIds.has(lc.tutorId)),
     assessments: isAdmin
       ? store.assessments
-      : store.assessments.filter((a) => a.tutorId === uid),
+      : store.assessments.filter((a) => userIds.has(a.tutorId)),
     assessmentAttempts: isAdmin
       ? store.assessmentAttempts
       : store.assessmentAttempts.filter((att) => {
           const asmt = store.assessments.find((a) => a.id === att.assessmentId)
-          return att.studentId === uid || asmt?.tutorId === uid
+          return userIds.has(att.studentId) || (asmt ? userIds.has(asmt.tutorId) : false)
         }),
     certificates: isAdmin
       ? store.certificates
-      : store.certificates.filter((c) => c.studentId === uid || c.tutorId === uid),
+      : store.certificates.filter((c) => userIds.has(c.studentId) || userIds.has(c.tutorId)),
     conversations: isAdmin
       ? store.conversations
-      : store.conversations.filter((c) => c.participantIds.includes(uid)),
+      : store.conversations.filter((c) => c.participantIds.some((pid) => userIds.has(pid))),
     courseQuestions: isAdmin
       ? store.courseQuestions
       : store.courseQuestions.filter((q) => {
           const c = store.courses.find((co) => co.id === q.courseId)
-          return q.studentId === uid || c?.tutorId === uid
+          return userIds.has(q.studentId) || (c ? userIds.has(c.tutorId) : false)
         }),
     notifications: isAdmin
       ? store.notifications
-      : store.notifications.filter((n) => n.userId === uid),
+      : store.notifications.filter((n) => userIds.has(n.userId) || n.userId === uid),
     tutorReviews: isAdmin
       ? store.tutorReviews
-      : store.tutorReviews.filter((r) => r.studentId === uid || r.tutorId === uid),
+      : store.tutorReviews.filter((r) => userIds.has(r.studentId) || userIds.has(r.tutorId)),
     complaints: isAdmin
       ? store.complaints
-      : store.complaints.filter((c) => c.reporterId === uid),
+      : store.complaints.filter((c) => userIds.has(c.reporterId)),
     settings: store.settings,
     auditLogs: isAdmin ? store.auditLogs.slice(0, 20) : [],
   }

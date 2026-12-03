@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { buildSessionCookieHeader, checkRateLimit, sanitizeUser, signSessionToken } from '@/lib/server/auth'
+import {
+  buildSessionCookieHeader,
+  checkRateLimit,
+  isEmailVerifiedOrAdmin,
+  sanitizeUser,
+  signSessionToken,
+} from '@/lib/server/auth'
 import {
   authenticateUser,
   getAuthenticatedUser,
@@ -44,6 +50,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Please enter a valid email and password.' }, { status: 400 })
     }
     const user = authenticateUser(parsed.data.email, parsed.data.password)
+    if (!isEmailVerifiedOrAdmin(user)) {
+      return NextResponse.json(
+        {
+          error:
+            'Please verify your email address before signing in. Check your inbox for the verification link.',
+          code: 'EMAIL_NOT_VERIFIED',
+        },
+        { status: 403 },
+      )
+    }
     const tutorApp = getTutorApplicationForUser(user.id, user.firebaseUid)
     const isVerifiedTutor = isVerifiedTutorAccount(user)
     const hasTutorApplication = Boolean(
@@ -54,6 +70,7 @@ export async function POST(req: NextRequest) {
       fullName: user.fullName,
       phone: user.phone || tutorApp?.phone,
       roles: user.roles,
+      emailVerified: user.emailVerified,
       ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
         ? {
             intendedRole: 'tutor' as const,

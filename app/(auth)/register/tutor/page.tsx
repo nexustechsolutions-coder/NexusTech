@@ -10,6 +10,9 @@ export const dynamic = 'force-dynamic'
 export default async function TutorRegisterPage() {
   const user = await getAuthenticatedUser()
   if (user) {
+    if (user.emailVerified === false && !user.roles.includes('admin')) {
+      redirect('/verify-email')
+    }
     const store = getStore()
     if (user.roles.includes('admin') && user.activeRole !== 'tutor') redirect('/admin/dashboard')
     if (isVerifiedTutorAccount(user, store)) redirect('/tutor/dashboard')

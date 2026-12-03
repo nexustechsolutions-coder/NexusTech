@@ -2,18 +2,32 @@
 
 import { useRouter } from 'next/navigation'
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { onIdTokenChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth'
+import {
+  confirmPasswordReset,
+  createUserWithEmailAndPassword,
+  onIdTokenChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  verifyPasswordResetCode,
+  type User as FirebaseUser,
+} from 'firebase/auth'
 import { auth, googleProvider, testConnection } from '@/lib/firebase/client'
+import type { UserPrivateOnboardingHints } from '@/lib/firebase/mappers'
 import {
   checkExistingFirebaseAccountRole,
   ensureFirebaseUserDocs,
   fetchPublicCatalogFromFirestore,
   fetchUserScopedFromFirestore,
+  getUserProfileDocs,
   purgeLegacyDemoDocsFromFirestore,
   syncExportedSnapshotToFirestore,
   type SyncExportPayload,
 } from '@/lib/firebase/repository'
-import type { TutorApplication, User } from '@/lib/types'
+import type { EducationLevel, StudentProfile, TutorApplication, User } from '@/lib/types'
 
 export class AccountRoleConflictError extends Error {
   constructor(message: string) {
@@ -29,24 +43,234 @@ export interface GoogleSignupHints {
   primarySubject?: string
 }
 
+export interface EmailRegistrationInput {
+  intendedRole: 'student' | 'tutor'
+  fullName: string
+  email: string
+  password: string
+  phone?: string
+  educationLevel?: EducationLevel
+  isMinor?: boolean
+  guardianName?: string
+  guardianRelationship?: string
+  guardianPhone?: string
+  guardianEmail?: string
+  guardianConsent?: boolean
+  teachingType?: TutorApplication['teachingType']
+  primarySubject?: string
+}
+
+export interface AuthSessionResult {
+  user: User
+  isAdminEmail: boolean
+  hasTutorApplication: boolean
+  isVerifiedTutor: boolean
+}
+
+export interface EmailRegistrationResult {
+  needsEmailVerification: boolean
+  profileSynced: boolean
+  profileError?: string
+  session?: AuthSessionResult
+}
+
+export interface EmailLoginResult {
+  needsEmailVerification: boolean
+  session?: AuthSessionResult
+}
+
+interface PendingOnboardingProfile {
+  intendedRole: 'student' | 'tutor'
+  fullName: string
+  phone?: string
+  educationLevel?: EducationLevel
+  isMinor?: boolean
+  guardianName?: string
+  guardianRelationship?: string
+  guardianPhone?: string
+  guardianEmail?: string
+  guardianConsent?: boolean
+  teachingType?: TutorApplication['teachingType']
+  primarySubject?: string
+  createdAt: number
+}
+
 interface FirebaseContextValue {
   firebaseUser: FirebaseUser | null
   authReady: boolean
+  profileSyncing: boolean
+  profileError: string | null
+  clearProfileError: () => void
   signInWithGoogle: (
     intendedRole?: 'student' | 'tutor',
     hints?: GoogleSignupHints,
-  ) => Promise<{
-    user: User
-    isAdminEmail: boolean
-    hasTutorApplication: boolean
-    isVerifiedTutor: boolean
+  ) => Promise<AuthSessionResult>
+  registerWithEmailPassword: (input: EmailRegistrationInput) => Promise<EmailRegistrationResult>
+  loginWithEmailPassword: (email: string, password: string) => Promise<EmailLoginResult>
+  resendVerificationEmail: () => Promise<void>
+  refreshVerificationAndSync: () => Promise<{
+    verified: boolean
+    session?: AuthSessionResult
   }>
+  retryProfileSync: () => Promise<AuthSessionResult | null>
+  sendPasswordReset: (email: string) => Promise<void>
+  confirmPasswordResetCode: (oobCode: string, newPassword: string) => Promise<void>
   signOutFirebase: () => Promise<void>
   syncNowToFirestore: () => Promise<void>
   refreshFromFirestore: () => Promise<(User & { isVerifiedTutor?: boolean }) | null>
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null)
+
+const PENDING_PROFILE_PREFIX = 'nexus_pending_profile_'
+
+function getPendingProfile(uid: string): PendingOnboardingProfile | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(`${PENDING_PROFILE_PREFIX}${uid}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as PendingOnboardingProfile
+    if (!parsed || (parsed.intendedRole !== 'student' && parsed.intendedRole !== 'tutor')) {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function savePendingProfile(uid: string, profile: PendingOnboardingProfile): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(`${PENDING_PROFILE_PREFIX}${uid}`, JSON.stringify(profile))
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function clearPendingProfile(uid: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(`${PENDING_PROFILE_PREFIX}${uid}`)
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function getFirebaseErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return String((err as { code?: unknown }).code || '')
+  }
+  return ''
+}
+
+export function getFriendlyFirebaseAuthMessage(
+  err: unknown,
+  context: 'login' | 'register' | 'reset' | 'verify' | 'google' = 'login',
+): string | null {
+  const code = getFirebaseErrorCode(err)
+  const message = err instanceof Error ? err.message : ''
+
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    message.includes('popup-closed-by-user') ||
+    message.includes('cancelled-popup-request')
+  ) {
+    return null
+  }
+  if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+    return 'Your browser blocked the sign-in window. Please allow pop-ups for this site and try again.'
+  }
+  if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
+    if (typeof window !== 'undefined') {
+      console.warn('[Auth] Domain is not in Firebase Authorized Domains:', window.location.hostname)
+    }
+    return 'This preview domain is not yet authorized in Firebase Authentication. Open our main site or ask an administrator to authorize this domain.'
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Please sign in to continue, or use Forgot Password if needed.'
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Incorrect email or password. Please check your credentials and try again.'
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.'
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 8 characters with uppercase, lowercase, and a number.'
+  }
+  if (code === 'auth/user-disabled') {
+    return 'This account has been suspended or disabled. Please contact support.'
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a few minutes before trying again.'
+  }
+  if (code === 'auth/network-request-failed' || message.includes('network-request-failed')) {
+    return 'Unable to reach the authentication service. Check your internet connection and try again.'
+  }
+  if (code === 'auth/expired-action-code') {
+    return 'This verification or reset link has expired. Please request a fresh one.'
+  }
+  if (code === 'auth/invalid-action-code') {
+    return 'This link is invalid or has already been used. Please request a new link.'
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/password sign-in is not yet enabled in Firebase Authentication. Continue with Google or enable Email/Password in Firebase Console.'
+  }
+  if (
+    err instanceof AccountRoleConflictError ||
+    message.includes('already registered') ||
+    message.includes('separate email') ||
+    message.includes('suspended') ||
+    message.includes('Guardian consent') ||
+    message.includes('verify your email')
+  ) {
+    return message
+  }
+
+  console.error(`[Auth:${context}] Error:`, err)
+  if (context === 'register') {
+    return 'Unable to create your account right now. Please try again.'
+  }
+  if (context === 'reset') {
+    return 'Unable to complete password recovery right now. Please try again.'
+  }
+  if (context === 'verify') {
+    return 'Unable to send or check email verification right now. Please try again.'
+  }
+  if (context === 'google') {
+    return 'Unable to complete Google sign-in right now. Please try again or use your email and password.'
+  }
+  return 'Unable to sign in right now. Please verify your details and try again.'
+}
+
+function buildStudentProfileFromHints(
+  uid: string,
+  hints?: PendingOnboardingProfile | null,
+): StudentProfile | undefined {
+  if (!hints || hints.intendedRole === 'tutor') return undefined
+  return {
+    userId: uid,
+    educationLevel: hints.educationLevel || 'Senior School',
+    learningInterests: ['Mathematics'],
+    isMinor: Boolean(hints.isMinor),
+    guardian: hints.isMinor
+      ? {
+          fullName: hints.guardianName || '',
+          relationship: hints.guardianRelationship || 'Parent / Guardian',
+          phone: hints.guardianPhone || '',
+          email: hints.guardianEmail || '',
+          consentGranted: Boolean(hints.guardianConsent),
+          consentTimestamp: new Date().toISOString(),
+        }
+      : undefined,
+  }
+}
 
 export class FirebaseErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -96,13 +320,22 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
   const [authReady, setAuthReady] = useState(false)
+  const [profileSyncing, setProfileSyncing] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
+
   const syncedUidRef = useRef<string | null>(null)
   const lastSyncedTokenRef = useRef<string | null>(null)
-  const popupAuthInFlightRef = useRef(false)
+  const explicitAuthInFlightRef = useRef(false)
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rawFetchRef = useRef<typeof window.fetch | null>(null)
 
+  const clearProfileError = useCallback(() => setProfileError(null), [])
+
   const syncNowToFirestore = useCallback(async () => {
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = null
+    }
     const fbUser = auth.currentUser
     if (!fbUser || !fbUser.emailVerified) return
     const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
@@ -112,7 +345,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       cache: 'no-store',
       headers: { Authorization: `Bearer ${idToken}` },
     })
-    if (!exportRes.ok) return
+    if (!exportRes.ok) {
+      throw new Error('Unable to export session data for cloud sync.')
+    }
     const snapshot = (await exportRes.json()) as SyncExportPayload
     const isAdminUser =
       fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com' ||
@@ -125,166 +360,234 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       fbUser: FirebaseUser,
       intendedRole?: 'student' | 'tutor',
       hints?: GoogleSignupHints,
-    ) => {
-      const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
-      const idToken = await fbUser.getIdToken()
-      lastSyncedTokenRef.current = idToken
-      const sessionPayload: Record<string, unknown> = {}
-      if (intendedRole) sessionPayload.intendedRole = intendedRole
-      if (hints?.fullName?.trim()) sessionPayload.fullName = hints.fullName.trim()
-      if (hints?.phone?.trim()) sessionPayload.phone = hints.phone.trim()
-      if (hints?.teachingType) sessionPayload.teachingType = hints.teachingType
-      if (hints?.primarySubject?.trim()) sessionPayload.primarySubject = hints.primarySubject.trim()
+      pendingOverride?: PendingOnboardingProfile | null,
+    ): Promise<AuthSessionResult> => {
+      setProfileSyncing(true)
+      try {
+        const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+        const idToken = await fbUser.getIdToken()
+        lastSyncedTokenRef.current = idToken
 
-      const sessionRes = await nativeFetch('/api/auth/firebase-session', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify(sessionPayload),
-      })
-      if (!sessionRes.ok) {
-        const errData = (await sessionRes.json().catch(() => ({}))) as { error?: string }
-        throw new Error(errData.error || 'Unable to establish authenticated session.')
-      }
-      const sessionData = (await sessionRes.json()) as {
-        user: User
-        isAdminEmail: boolean
-        hasTutorApplication?: boolean
-        isVerifiedTutor?: boolean
-      }
+        const pendingProfile = pendingOverride ?? getPendingProfile(fbUser.uid)
+        const effectiveIntendedRole = intendedRole || pendingProfile?.intendedRole
 
-      const exportRes = await nativeFetch('/api/sync/export', {
-        method: 'GET',
-        cache: 'no-store',
-        headers: { Authorization: `Bearer ${idToken}` },
-      })
-      const exportPayload = exportRes.ok ? ((await exportRes.json()) as SyncExportPayload) : null
+        const sessionPayload: Record<string, unknown> = {}
+        if (effectiveIntendedRole) sessionPayload.intendedRole = effectiveIntendedRole
+        const fullNameHint = hints?.fullName?.trim() || pendingProfile?.fullName?.trim()
+        const phoneHint = hints?.phone?.trim() || pendingProfile?.phone?.trim()
+        const teachingTypeHint = hints?.teachingType || pendingProfile?.teachingType
+        const primarySubjectHint = hints?.primarySubject?.trim() || pendingProfile?.primarySubject?.trim()
 
-      await ensureFirebaseUserDocs({
-        uid: fbUser.uid,
-        user: sessionData.user,
-        studentProfile: exportPayload?.studentProfile,
-        isAdminEmail: sessionData.isAdminEmail,
-      })
+        if (fullNameHint) sessionPayload.fullName = fullNameHint
+        if (phoneHint) sessionPayload.phone = phoneHint
+        if (teachingTypeHint) sessionPayload.teachingType = teachingTypeHint
+        if (primarySubjectHint) sessionPayload.primarySubject = primarySubjectHint
+        if (pendingProfile?.educationLevel) sessionPayload.educationLevel = pendingProfile.educationLevel
+        if (typeof pendingProfile?.isMinor === 'boolean') sessionPayload.isMinor = pendingProfile.isMinor
+        if (pendingProfile?.guardianName) sessionPayload.guardianName = pendingProfile.guardianName
+        if (pendingProfile?.guardianRelationship) {
+          sessionPayload.guardianRelationship = pendingProfile.guardianRelationship
+        }
+        if (pendingProfile?.guardianPhone) sessionPayload.guardianPhone = pendingProfile.guardianPhone
+        if (pendingProfile?.guardianEmail) sessionPayload.guardianEmail = pendingProfile.guardianEmail
+        if (typeof pendingProfile?.guardianConsent === 'boolean') {
+          sessionPayload.guardianConsent = pendingProfile.guardianConsent
+        }
 
-      const scoped = await fetchUserScopedFromFirestore(fbUser.uid, sessionData.isAdminEmail)
-      if (sessionData.isAdminEmail) {
-        const publicForCleanup = await fetchPublicCatalogFromFirestore(true)
-        await purgeLegacyDemoDocsFromFirestore({
-          ...scoped,
-          tutorReviews: publicForCleanup.tutorReviews,
-          certificates: publicForCleanup.certificates,
-        })
-      }
-
-      const APP_RANK: Record<string, number> = {
-        draft: 1,
-        info_required: 2,
-        rejected: 2,
-        submitted: 3,
-        under_review: 4,
-        approved: 5,
-      }
-      const hasNewerLocalTutorApp = Boolean(
-        exportPayload &&
-          exportPayload.tutorApplications.some((localApp) => {
-            const isBlankDraft =
-              localApp.status === 'draft' &&
-              !localApp.idNumber?.trim() &&
-              !localApp.residentialAddress?.trim() &&
-              !localApp.qualificationsSummary?.trim() &&
-              (!localApp.documents || localApp.documents.length === 0)
-            if (isBlankDraft && (scoped.tutorApplications?.length || 0) > 0) {
-              return false
-            }
-            const remote =
-              scoped.tutorApplications?.find((r) => r.id === localApp.id) ||
-              scoped.tutorApplications?.[0]
-            if (!remote) return !isBlankDraft
-            return (APP_RANK[localApp.status] ?? 0) > (APP_RANK[String(remote.status || 'draft')] ?? 0)
-          }),
-      )
-
-      // If this user has a newly created or more advanced local tutor application not yet saved in Firestore,
-      // write it to Firestore right away before hydrating so Firestore stays the source of truth.
-      if (exportPayload && hasNewerLocalTutorApp) {
-        await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
-      }
-
-      const hasScopedDocs =
-        Boolean(scoped.userPublic) ||
-        Boolean(scoped.users && scoped.users.length > 0) ||
-        (scoped.courses && scoped.courses.length > 0) ||
-        (scoped.tutorProfiles && scoped.tutorProfiles.length > 0) ||
-        (scoped.tutorApplications && scoped.tutorApplications.length > 0) ||
-        (scoped.enrollments && scoped.enrollments.length > 0) ||
-        (scoped.payments && scoped.payments.length > 0) ||
-        (scoped.commissionAgreements && scoped.commissionAgreements.length > 0) ||
-        (scoped.tutorEarnings && scoped.tutorEarnings.length > 0) ||
-        (scoped.assessments && scoped.assessments.length > 0) ||
-        (scoped.notifications && scoped.notifications.length > 0) ||
-        (scoped.conversations && scoped.conversations.length > 0)
-
-      const hydratePayload =
-        exportPayload && hasNewerLocalTutorApp
-          ? {
-              ...scoped,
-              tutorApplications: [
-                ...(scoped.tutorApplications || []).filter(
-                  (r) => !exportPayload.tutorApplications.some((l) => l.id === r.id),
-                ),
-                ...exportPayload.tutorApplications,
-              ],
-            }
-          : scoped
-
-      let hydratedUser: User | undefined
-      let hydratedHasTutorApplication: boolean | undefined
-      let hydratedIsVerifiedTutor: boolean | undefined
-      if (hasScopedDocs) {
-        const hydrateRes = await nativeFetch('/api/sync/hydrate', {
+        const sessionRes = await nativeFetch('/api/auth/firebase-session', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
           },
-          body: JSON.stringify(hydratePayload),
+          body: JSON.stringify(sessionPayload),
         })
-        if (hydrateRes.ok) {
-          const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as {
-            user?: User
-            hasTutorApplication?: boolean
-            isVerifiedTutor?: boolean
+        if (!sessionRes.ok) {
+          const errData = (await sessionRes.json().catch(() => ({}))) as { error?: string }
+          throw new Error(errData.error || 'Unable to establish authenticated session.')
+        }
+        const sessionData = (await sessionRes.json()) as {
+          user: User
+          isAdminEmail: boolean
+          hasTutorApplication?: boolean
+          isVerifiedTutor?: boolean
+        }
+
+        const isAdminOrVerified = sessionData.isAdminEmail || fbUser.emailVerified
+
+        const exportRes = await nativeFetch('/api/sync/export', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${idToken}` },
+        })
+        const exportPayload = exportRes.ok ? ((await exportRes.json()) as SyncExportPayload) : null
+
+        const onboardingHints: UserPrivateOnboardingHints | undefined = effectiveIntendedRole
+          ? {
+              intendedRole: effectiveIntendedRole,
+              teachingType: teachingTypeHint,
+              primarySubject: primarySubjectHint,
+            }
+          : undefined
+
+        await ensureFirebaseUserDocs({
+          uid: fbUser.uid,
+          user: {
+            ...sessionData.user,
+            emailVerified: isAdminOrVerified,
+          },
+          studentProfile:
+            exportPayload?.studentProfile || buildStudentProfileFromHints(fbUser.uid, pendingProfile),
+          isAdminEmail: sessionData.isAdminEmail,
+          onboardingHints,
+        })
+
+        clearPendingProfile(fbUser.uid)
+        setProfileError(null)
+
+        if (!isAdminOrVerified) {
+          const scopedUserDocs = await fetchUserScopedFromFirestore(fbUser.uid, false)
+          if (scopedUserDocs.userPublic || scopedUserDocs.userPrivate) {
+            await nativeFetch('/api/sync/hydrate', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify(scopedUserDocs),
+            }).catch(() => {})
           }
-          if (hydrateJson.user) hydratedUser = hydrateJson.user
-          if (typeof hydrateJson.hasTutorApplication === 'boolean') {
-            hydratedHasTutorApplication = hydrateJson.hasTutorApplication
-          }
-          if (typeof hydrateJson.isVerifiedTutor === 'boolean') {
-            hydratedIsVerifiedTutor = hydrateJson.isVerifiedTutor
+          return {
+            user: {
+              ...sessionData.user,
+              emailVerified: false,
+              accountStatus: 'pending_verification',
+            },
+            isAdminEmail: false,
+            hasTutorApplication: Boolean(
+              sessionData.hasTutorApplication || effectiveIntendedRole === 'tutor',
+            ),
+            isVerifiedTutor: false,
           }
         }
-      } else if (exportPayload) {
-        // Persist initial settings/user docs when Firestore has no records yet
-        await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
-      }
 
-      const resolvedUser = hydratedUser || sessionData.user
-      const isVerifiedTutor = hydratedIsVerifiedTutor ?? sessionData.isVerifiedTutor ?? false
+        const scoped = await fetchUserScopedFromFirestore(fbUser.uid, sessionData.isAdminEmail)
+        if (sessionData.isAdminEmail) {
+          const publicForCleanup = await fetchPublicCatalogFromFirestore(true)
+          await purgeLegacyDemoDocsFromFirestore({
+            ...scoped,
+            tutorReviews: publicForCleanup.tutorReviews,
+            certificates: publicForCleanup.certificates,
+          })
+        }
 
-      return {
-        user: resolvedUser,
-        isAdminEmail: sessionData.isAdminEmail,
-        hasTutorApplication: Boolean(
-          hydratedHasTutorApplication ||
-            sessionData.hasTutorApplication ||
-            resolvedUser.roles.includes('tutor') ||
-            (exportPayload && exportPayload.tutorApplications.length > 0) ||
-            (scoped.tutorApplications && scoped.tutorApplications.length > 0),
-        ),
-        isVerifiedTutor,
+        const APP_RANK: Record<string, number> = {
+          draft: 1,
+          info_required: 2,
+          rejected: 2,
+          submitted: 3,
+          under_review: 4,
+          approved: 5,
+        }
+        const hasNewerLocalTutorApp = Boolean(
+          exportPayload &&
+            exportPayload.tutorApplications.some((localApp) => {
+              const isBlankDraft =
+                localApp.status === 'draft' &&
+                !localApp.idNumber?.trim() &&
+                !localApp.residentialAddress?.trim() &&
+                !localApp.qualificationsSummary?.trim() &&
+                (!localApp.documents || localApp.documents.length === 0)
+              if (isBlankDraft && (scoped.tutorApplications?.length || 0) > 0) {
+                return false
+              }
+              const remote =
+                scoped.tutorApplications?.find((r) => r.id === localApp.id) ||
+                scoped.tutorApplications?.[0]
+              if (!remote) return !isBlankDraft
+              return (APP_RANK[localApp.status] ?? 0) > (APP_RANK[String(remote.status || 'draft')] ?? 0)
+            }),
+        )
+
+        if (exportPayload && hasNewerLocalTutorApp) {
+          await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
+        }
+
+        const hasScopedDocs =
+          Boolean(scoped.userPublic) ||
+          Boolean(scoped.userPrivate) ||
+          Boolean(scoped.users && scoped.users.length > 0) ||
+          (scoped.courses && scoped.courses.length > 0) ||
+          (scoped.tutorProfiles && scoped.tutorProfiles.length > 0) ||
+          (scoped.tutorApplications && scoped.tutorApplications.length > 0) ||
+          (scoped.enrollments && scoped.enrollments.length > 0) ||
+          (scoped.payments && scoped.payments.length > 0) ||
+          (scoped.commissionAgreements && scoped.commissionAgreements.length > 0) ||
+          (scoped.tutorEarnings && scoped.tutorEarnings.length > 0) ||
+          (scoped.assessments && scoped.assessments.length > 0) ||
+          (scoped.notifications && scoped.notifications.length > 0) ||
+          (scoped.conversations && scoped.conversations.length > 0)
+
+        const hydratePayload =
+          exportPayload && hasNewerLocalTutorApp
+            ? {
+                ...scoped,
+                tutorApplications: [
+                  ...(scoped.tutorApplications || []).filter(
+                    (r) => !exportPayload.tutorApplications.some((l) => l.id === r.id),
+                  ),
+                  ...exportPayload.tutorApplications,
+                ],
+              }
+            : scoped
+
+        let hydratedUser: User | undefined
+        let hydratedHasTutorApplication: boolean | undefined
+        let hydratedIsVerifiedTutor: boolean | undefined
+        if (hasScopedDocs) {
+          const hydrateRes = await nativeFetch('/api/sync/hydrate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify(hydratePayload),
+          })
+          if (hydrateRes.ok) {
+            const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as {
+              user?: User
+              hasTutorApplication?: boolean
+              isVerifiedTutor?: boolean
+            }
+            if (hydrateJson.user) hydratedUser = hydrateJson.user
+            if (typeof hydrateJson.hasTutorApplication === 'boolean') {
+              hydratedHasTutorApplication = hydrateJson.hasTutorApplication
+            }
+            if (typeof hydrateJson.isVerifiedTutor === 'boolean') {
+              hydratedIsVerifiedTutor = hydrateJson.isVerifiedTutor
+            }
+          }
+        } else if (exportPayload) {
+          await syncExportedSnapshotToFirestore(exportPayload, fbUser.uid, sessionData.isAdminEmail)
+        }
+
+        const resolvedUser = hydratedUser || sessionData.user
+        const isVerifiedTutor = hydratedIsVerifiedTutor ?? sessionData.isVerifiedTutor ?? false
+
+        return {
+          user: resolvedUser,
+          isAdminEmail: sessionData.isAdminEmail,
+          hasTutorApplication: Boolean(
+            hydratedHasTutorApplication ||
+              sessionData.hasTutorApplication ||
+              resolvedUser.roles.includes('tutor') ||
+              (exportPayload && exportPayload.tutorApplications.length > 0) ||
+              (scoped.tutorApplications && scoped.tutorApplications.length > 0),
+          ),
+          isVerifiedTutor,
+        }
+      } finally {
+        setProfileSyncing(false)
       }
     },
     [],
@@ -326,13 +629,16 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(
     async (intendedRole?: 'student' | 'tutor', hints?: GoogleSignupHints) => {
-      popupAuthInFlightRef.current = true
+      explicitAuthInFlightRef.current = true
       try {
         const cred = await signInWithPopup(auth, googleProvider)
         const isAdminEmail = cred.user.email?.toLowerCase() === 'nexustech8601@gmail.com'
 
         if (!isAdminEmail && (intendedRole === 'student' || intendedRole === 'tutor')) {
-          const existing = await checkExistingFirebaseAccountRole(cred.user.uid)
+          const existing = await checkExistingFirebaseAccountRole(
+            cred.user.uid,
+            cred.user.emailVerified,
+          )
           if (existing.exists && !existing.roles.includes('admin')) {
             if (intendedRole === 'tutor' && !existing.hasTutorRecord) {
               syncedUidRef.current = null
@@ -361,15 +667,205 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           throw err
         }
       } finally {
-        popupAuthInFlightRef.current = false
+        explicitAuthInFlightRef.current = false
       }
     },
     [hydrateForUser],
   )
 
+  const registerWithEmailPassword = useCallback(
+    async (input: EmailRegistrationInput): Promise<EmailRegistrationResult> => {
+      explicitAuthInFlightRef.current = true
+      setProfileError(null)
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          input.email.trim(),
+          input.password,
+        )
+        const pendingProfile: PendingOnboardingProfile = {
+          intendedRole: input.intendedRole,
+          fullName: input.fullName.trim(),
+          phone: input.phone?.trim() || undefined,
+          educationLevel: input.educationLevel,
+          isMinor: input.isMinor,
+          guardianName: input.guardianName?.trim() || undefined,
+          guardianRelationship: input.guardianRelationship?.trim() || undefined,
+          guardianPhone: input.guardianPhone?.trim() || undefined,
+          guardianEmail: input.guardianEmail?.trim() || undefined,
+          guardianConsent: input.guardianConsent,
+          teachingType: input.teachingType,
+          primarySubject: input.primarySubject?.trim() || undefined,
+          createdAt: Date.now(),
+        }
+        savePendingProfile(cred.user.uid, pendingProfile)
+
+        await updateProfile(cred.user, { displayName: input.fullName.trim() }).catch(() => {})
+        await sendEmailVerification(cred.user, {
+          url: `${window.location.origin}/verify-email`,
+        }).catch((verifyErr) => {
+          console.warn('[Auth] Initial verification email warning:', verifyErr)
+        })
+
+        syncedUidRef.current = cred.user.uid
+        try {
+          const session = await hydrateForUser(
+            cred.user,
+            input.intendedRole,
+            {
+              fullName: input.fullName,
+              phone: input.phone,
+              teachingType: input.teachingType,
+              primarySubject: input.primarySubject,
+            },
+            pendingProfile,
+          )
+          return {
+            needsEmailVerification: !cred.user.emailVerified && !session.isAdminEmail,
+            profileSynced: true,
+            session,
+          }
+        } catch (syncErr) {
+          const errMsg =
+            syncErr instanceof Error && syncErr.message
+              ? syncErr.message
+              : 'Your account was created, but we could not finish saving your profile yet. Please retry setup.'
+          setProfileError(errMsg)
+          return {
+            needsEmailVerification: !cred.user.emailVerified,
+            profileSynced: false,
+            profileError: errMsg,
+          }
+        }
+      } finally {
+        explicitAuthInFlightRef.current = false
+      }
+    },
+    [hydrateForUser],
+  )
+
+  const loginWithEmailPassword = useCallback(
+    async (email: string, password: string): Promise<EmailLoginResult> => {
+      explicitAuthInFlightRef.current = true
+      setProfileError(null)
+      const trimmedEmail = email.trim()
+      try {
+        try {
+          const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password)
+          await cred.user.reload().catch(() => {})
+          syncedUidRef.current = cred.user.uid
+          const session = await hydrateForUser(cred.user)
+          const needsVerify = !cred.user.emailVerified && !session.isAdminEmail
+          return {
+            needsEmailVerification: needsVerify,
+            session,
+          }
+        } catch (fbErr) {
+          const code = getFirebaseErrorCode(fbErr)
+          if (
+            code === 'auth/user-not-found' ||
+            code === 'auth/invalid-credential' ||
+            code === 'auth/wrong-password'
+          ) {
+            const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+            const legacyRes = await nativeFetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: trimmedEmail, password }),
+            })
+            const legacyData = (await legacyRes.json().catch(() => ({}))) as {
+              error?: string
+              code?: string
+              user?: User
+              hasTutorApplication?: boolean
+              isVerifiedTutor?: boolean
+            }
+            if (legacyRes.status === 403 && legacyData.code === 'EMAIL_NOT_VERIFIED') {
+              throw new Error(
+                legacyData.error ||
+                  'Please verify your email address before signing in. Check your inbox for the verification link.',
+              )
+            }
+            if (!legacyRes.ok || !legacyData.user) {
+              throw new Error('Incorrect email or password. Please check your credentials and try again.')
+            }
+            return {
+              needsEmailVerification: false,
+              session: {
+                user: legacyData.user,
+                isAdminEmail: legacyData.user.roles.includes('admin'),
+                hasTutorApplication: Boolean(legacyData.hasTutorApplication),
+                isVerifiedTutor: Boolean(legacyData.isVerifiedTutor),
+              },
+            }
+          }
+          throw fbErr
+        }
+      } finally {
+        explicitAuthInFlightRef.current = false
+      }
+    },
+    [hydrateForUser],
+  )
+
+  const resendVerificationEmail = useCallback(async () => {
+    const fbUser = auth.currentUser
+    if (!fbUser) {
+      throw new Error('Please sign in first to resend the verification email.')
+    }
+    await fbUser.reload().catch(() => {})
+    if (fbUser.emailVerified) return
+    await sendEmailVerification(fbUser, {
+      url: `${window.location.origin}/verify-email`,
+    })
+  }, [])
+
+  const retryProfileSync = useCallback(async (): Promise<AuthSessionResult | null> => {
+    const fbUser = auth.currentUser
+    if (!fbUser) return null
+    await fbUser.reload().catch(() => {})
+    syncedUidRef.current = fbUser.uid
+    const session = await hydrateForUser(fbUser)
+    routerRef.current.refresh()
+    return session
+  }, [hydrateForUser])
+
+  const refreshVerificationAndSync = useCallback(async () => {
+    const fbUser = auth.currentUser
+    if (!fbUser) {
+      throw new Error('Please sign in to verify your account status.')
+    }
+    await fbUser.reload()
+    await fbUser.getIdToken(true)
+    setFirebaseUser(auth.currentUser)
+    if (!fbUser.emailVerified) {
+      return { verified: false }
+    }
+    syncedUidRef.current = fbUser.uid
+    const session = await hydrateForUser(fbUser)
+    routerRef.current.refresh()
+    return {
+      verified: true,
+      session,
+    }
+  }, [hydrateForUser])
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    const trimmed = email.trim()
+    await sendPasswordResetEmail(auth, trimmed, {
+      url: `${window.location.origin}/login`,
+    })
+  }, [])
+
+  const confirmPasswordResetCode = useCallback(async (oobCode: string, newPassword: string) => {
+    await verifyPasswordResetCode(auth, oobCode)
+    await confirmPasswordReset(auth, oobCode, newPassword)
+  }, [])
+
   const signOutFirebase = useCallback(async () => {
     syncedUidRef.current = null
     lastSyncedTokenRef.current = null
+    setProfileError(null)
     await signOut(auth)
   }, [])
 
@@ -402,58 +898,98 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     const unsubscribe = onIdTokenChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser)
-      setAuthReady(true)
-      if (!fbUser) {
-        syncedUidRef.current = null
-        lastSyncedTokenRef.current = null
-        return
-      }
-      if (!fbUser.emailVerified) return
-      if (popupAuthInFlightRef.current) return
-      if (syncedUidRef.current !== fbUser.uid) {
-        syncedUidRef.current = fbUser.uid
-        try {
-          const hydrated = await hydrateForUser(fbUser)
-          routerRef.current.refresh()
-          if (typeof window !== 'undefined' && !hydrated.user.roles.includes('admin')) {
-            if (
-              window.location.pathname.startsWith('/student') &&
-              (hydrated.isVerifiedTutor ||
-                hydrated.hasTutorApplication ||
-                hydrated.user.roles.includes('tutor') ||
-                hydrated.user.activeRole === 'tutor')
-            ) {
-              window.location.replace(
-                hydrated.isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application',
+      try {
+        if (!fbUser) {
+          syncedUidRef.current = null
+          lastSyncedTokenRef.current = null
+          setProfileError(null)
+          return
+        }
+        if (explicitAuthInFlightRef.current) return
+
+        const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
+        if (!fbUser.emailVerified && !isAdminEmail) {
+          if (syncedUidRef.current !== fbUser.uid) {
+            syncedUidRef.current = fbUser.uid
+            try {
+              const profileState = await getUserProfileDocs(fbUser.uid)
+              if (!profileState.publicExists || !profileState.privateExists) {
+                await hydrateForUser(fbUser)
+              } else {
+                const freshToken = await fbUser.getIdToken()
+                lastSyncedTokenRef.current = freshToken
+                const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+                await nativeFetch('/api/auth/firebase-session', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${freshToken}`,
+                  },
+                  body: '{}',
+                })
+              }
+            } catch (err) {
+              console.error('Unverified Firebase profile recovery check error:', err)
+              setProfileError(
+                'We could not complete your profile setup yet. Use Retry Profile Setup below.',
               )
-            } else if (
-              window.location.pathname.startsWith('/tutor/application') &&
-              hydrated.isVerifiedTutor
-            ) {
-              window.location.replace('/tutor/dashboard')
             }
           }
-        } catch (err) {
-          console.error('Firebase session sync error:', err)
+          return
         }
-      } else {
-        try {
-          const freshToken = await fbUser.getIdToken()
-          if (freshToken && freshToken !== lastSyncedTokenRef.current) {
-            lastSyncedTokenRef.current = freshToken
-            const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
-            await nativeFetch('/api/auth/firebase-session', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${freshToken}`,
-              },
-              body: '{}',
-            })
+
+        if (syncedUidRef.current !== fbUser.uid) {
+          syncedUidRef.current = fbUser.uid
+          try {
+            const hydrated = await hydrateForUser(fbUser)
+            routerRef.current.refresh()
+            if (typeof window !== 'undefined' && !hydrated.user.roles.includes('admin')) {
+              if (
+                window.location.pathname.startsWith('/student') &&
+                (hydrated.isVerifiedTutor ||
+                  hydrated.hasTutorApplication ||
+                  hydrated.user.roles.includes('tutor') ||
+                  hydrated.user.activeRole === 'tutor')
+              ) {
+                window.location.replace(
+                  hydrated.isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application',
+                )
+              } else if (
+                window.location.pathname.startsWith('/tutor/application') &&
+                hydrated.isVerifiedTutor
+              ) {
+                window.location.replace('/tutor/dashboard')
+              }
+            }
+          } catch (err) {
+            console.error('Firebase session sync error:', err)
+            setProfileError(
+              err instanceof Error
+                ? err.message
+                : 'Unable to sync your profile with Cloud Firestore.',
+            )
           }
-        } catch (err) {
-          console.error('Firebase token refresh sync error:', err)
+        } else {
+          try {
+            const freshToken = await fbUser.getIdToken()
+            if (freshToken && freshToken !== lastSyncedTokenRef.current) {
+              lastSyncedTokenRef.current = freshToken
+              const nativeFetch = rawFetchRef.current || window.fetch.bind(window)
+              await nativeFetch('/api/auth/firebase-session', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${freshToken}`,
+                },
+                body: '{}',
+              })
+            }
+          } catch (err) {
+            console.error('Firebase token refresh sync error:', err)
+          }
         }
+      } finally {
+        setAuthReady(true)
       }
     })
 
@@ -503,7 +1039,17 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       value={{
         firebaseUser,
         authReady,
+        profileSyncing,
+        profileError,
+        clearProfileError,
         signInWithGoogle,
+        registerWithEmailPassword,
+        loginWithEmailPassword,
+        resendVerificationEmail,
+        refreshVerificationAndSync,
+        retryProfileSync,
+        sendPasswordReset,
+        confirmPasswordResetCode,
         signOutFirebase,
         syncNowToFirestore,
         refreshFromFirestore,

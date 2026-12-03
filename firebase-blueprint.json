@@ -21,6 +21,8 @@
         "roles": { "type": "array", "description": "Assigned role list (max 3)." },
         "activeRole": { "type": "string", "enum": ["student", "tutor", "admin"] },
         "isSuspended": { "type": "boolean" },
+        "emailVerified": { "type": "boolean" },
+        "accountStatus": { "type": "string", "enum": ["active", "pending_verification", "suspended"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -37,6 +39,9 @@
         "educationLevel": { "type": "string", "enum": ["Primary", "Junior School", "Senior School", "University", "Professional"] },
         "isMinor": { "type": "boolean" },
         "guardian": { "type": "object", "description": "Parent or legal guardian consent record." },
+        "intendedRole": { "type": "string", "enum": ["student", "tutor"] },
+        "teachingType": { "type": "string", "enum": ["Academic School", "University / Tertiary", "Coding / Skills", "Languages"] },
+        "primarySubject": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isEmailVerifiedOrAdmin } from '@/lib/server/auth'
 import {
   getAuthenticatedUser,
   saveAttemptAnswers,
@@ -42,6 +43,12 @@ const actionSchema = z.discriminatedUnion('action', [
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!isEmailVerifiedOrAdmin(user)) {
+    return NextResponse.json(
+      { error: 'Please verify your email address before taking assessments.', code: 'EMAIL_NOT_VERIFIED' },
+      { status: 403 },
+    )
+  }
 
   try {
     const body = await req.json()

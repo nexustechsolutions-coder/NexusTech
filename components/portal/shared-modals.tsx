@@ -1,6 +1,7 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { getBlob, ref } from 'firebase/storage'
 import {
   FileText,
   Lock,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { storage } from '@/lib/firebase/client'
 
 export function SignedMaterialModal({
   signedToken,
@@ -30,19 +32,64 @@ export function SignedMaterialModal({
     title?: string
     fileName?: string
     kind?: string
+    mimeType?: string
+    storagePath?: string
+    hasLocalBinary?: boolean
     watermark?: string
     content?: string
     watermarkedPreview?: string
     error?: string
   } | null>(null)
+  const [blobPreviewUrl, setBlobPreviewUrl] = useState<string | null>(null)
 
-  useState(() => {
-    fetch(`/api/files/${encodeURIComponent(signedToken)}`)
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    let createdObjectUrl: string | null = null
+
+    setLoading(true)
+    setPayload(null)
+    setBlobPreviewUrl(null)
+
+    fetch(`/api/files/${encodeURIComponent(signedToken)}`, { signal: controller.signal })
       .then((r) => r.json())
-      .then((data) => setPayload(data))
-      .catch(() => setPayload({ error: 'Unable to load protected material.' }))
-      .finally(() => setLoading(false))
-  })
+      .then(async (data) => {
+        if (!active) return
+        setPayload(data)
+        const mime = String(data?.mimeType || '').toLowerCase()
+        const isRenderable = mime.startsWith('image/') || mime === 'application/pdf'
+        if (isRenderable && !data?.hasLocalBinary && typeof data?.storagePath === 'string' && data.storagePath.startsWith('tutor-verification/')) {
+          try {
+            const blob = await getBlob(ref(storage, data.storagePath))
+            if (!active) return
+            createdObjectUrl = URL.createObjectURL(blob)
+            setBlobPreviewUrl(createdObjectUrl)
+          } catch {
+            // Fall back to watermarked metadata preview when Storage binary is unavailable
+          }
+        }
+      })
+      .catch((err) => {
+        if (!active || (err instanceof DOMException && err.name === 'AbortError')) return
+        setPayload({ error: 'Unable to load protected material.' })
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl)
+      }
+    }
+  }, [signedToken])
+
+  const mime = (payload?.mimeType || '').toLowerCase()
+  const rawPreviewUrl = payload?.hasLocalBinary
+    ? `/api/files/${encodeURIComponent(signedToken)}?raw=1`
+    : blobPreviewUrl
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label={title}>
@@ -88,6 +135,30 @@ export function SignedMaterialModal({
                     {payload.content}
                   </pre>
                 </div>
+              ) : rawPreviewUrl && mime.startsWith('image/') ? (
+                <div
+                  className="overflow-hidden rounded-xl border bg-muted/20 p-3"
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={rawPreviewUrl}
+                    alt={payload?.fileName || title}
+                    draggable={false}
+                    className="mx-auto max-h-[55vh] rounded-lg object-contain"
+                  />
+                </div>
+              ) : rawPreviewUrl && mime === 'application/pdf' ? (
+                <div
+                  className="overflow-hidden rounded-xl border bg-muted/20"
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  <iframe
+                    src={`${rawPreviewUrl}#toolbar=0&navpanes=0`}
+                    title={payload?.fileName || title}
+                    className="h-[55vh] w-full bg-white"
+                  />
+                </div>
               ) : (
                 <div className="rounded-xl border bg-muted/30 p-5">
                   <div className="mb-3 flex items-center gap-2 text-xs font-medium text-muted-foreground">
@@ -132,24 +203,41 @@ export function LiveClassroomModal({
     { sender: 'Classroom System', text: 'Attendance recorded automatically upon authorized entry.', time: 'Now' },
   ])
 
-  useState(() => {
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setJoining(true)
+    setError('')
+
     fetch('/api/classes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'join', classId }),
+      signal: controller.signal,
     })
       .then(async (r) => {
         const d = await r.json()
         if (!r.ok) throw new Error(d.error || 'Access denied')
+        if (!active) return
         setSession({
           provider: d.access.provider,
           roomName: d.liveClass.roomName,
           domainConfigured: d.access.domainConfigured,
         })
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Unable to join classroom.'))
-      .finally(() => setJoining(false))
-  })
+      .catch((e) => {
+        if (!active || (e instanceof DOMException && e.name === 'AbortError')) return
+        setError(e instanceof Error ? e.message : 'Unable to join classroom.')
+      })
+      .finally(() => {
+        if (active) setJoining(false)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [classId])
 
   function sendChat(e: React.FormEvent) {
     e.preventDefault()

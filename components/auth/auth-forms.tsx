@@ -2,48 +2,92 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState } from 'react'
-import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react'
-import { AccountRoleConflictError, useFirebase } from '@/components/firebase/firebase-provider'
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  LogIn,
+  LogOut,
+  MailCheck,
+  RefreshCw,
+} from 'lucide-react'
+import {
+  getFriendlyFirebaseAuthMessage,
+  useFirebase,
+} from '@/components/firebase/firebase-provider'
 import { Button } from '@/components/ui/button'
+import type { EducationLevel } from '@/lib/types'
 
-function getFriendlyGoogleAuthMessage(err: unknown): string | null {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code)
-      : ''
-  const message = err instanceof Error ? err.message : ''
+function isValidEmailFormat(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+}
 
-  if (
-    code === 'auth/popup-closed-by-user' ||
-    code === 'auth/cancelled-popup-request' ||
-    message.includes('popup-closed-by-user') ||
-    message.includes('cancelled-popup-request')
-  ) {
-    return null
+function isValidPhoneFormat(phone: string): boolean {
+  const trimmed = phone.trim()
+  if (!/^[+0-9()\-\s]{7,24}$/.test(trimmed)) return false
+  const digits = trimmed.replace(/\D/g, '')
+  return digits.length >= 9 && digits.length <= 15
+}
+
+function evaluatePassword(password: string) {
+  const hasMinLength = password.length >= 8
+  const hasUpper = /[A-Z]/.test(password)
+  const hasLower = /[a-z]/.test(password)
+  const hasNumber = /\d/.test(password)
+  const passed = [hasMinLength, hasUpper, hasLower, hasNumber].filter(Boolean).length
+  const label =
+    passed <= 1 ? 'Weak' : passed === 2 ? 'Fair' : passed === 3 ? 'Good' : 'Strong'
+  const isAcceptable = hasMinLength && (hasUpper || hasLower) && hasNumber
+  return {
+    hasMinLength,
+    hasUpper,
+    hasLower,
+    hasNumber,
+    passed,
+    label,
+    isAcceptable,
   }
-  if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
-    return 'Your browser blocked the sign-in window. Please allow pop-ups for this site and try again.'
-  }
-  if (code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain')) {
-    if (typeof window !== 'undefined') {
-      console.warn('[Auth] Domain is not in Firebase Authorized Domains:', window.location.hostname)
-    }
-    return 'Google sign-in is unavailable on this preview link. Please sign in with your email and password below, or open our main site.'
-  }
-  if (code === 'auth/network-request-failed' || message.includes('network-request-failed')) {
-    return 'Unable to reach the sign-in service. Check your internet connection and try again.'
-  }
-  if (
-    err instanceof AccountRoleConflictError ||
-    message.includes('already registered') ||
-    message.includes('separate email') ||
-    message.includes('suspended')
-  ) {
-    return message
-  }
-  console.error('[Auth] Google sign-in error:', err)
-  return 'Unable to complete Google sign-in right now. Please try again or use your email and password.'
+}
+
+function PasswordStrengthChecklist({ password }: { password: string }) {
+  if (!password) return null
+  const checks = evaluatePassword(password)
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/30 p-2.5 text-xs">
+      <div className="flex items-center justify-between">
+        <span className="text-muted-foreground">Password strength</span>
+        <span
+          className={
+            checks.passed >= 4
+              ? 'font-semibold text-success'
+              : checks.passed >= 3
+                ? 'font-semibold text-brand-royal'
+                : 'font-semibold text-amber-600'
+          }
+        >
+          {checks.label}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-1 text-[11px] text-muted-foreground">
+        <span className={checks.hasMinLength ? 'text-success' : ''}>
+          {checks.hasMinLength ? '✓' : '•'} 8+ characters
+        </span>
+        <span className={checks.hasNumber ? 'text-success' : ''}>
+          {checks.hasNumber ? '✓' : '•'} At least 1 number
+        </span>
+        <span className={checks.hasUpper ? 'text-success' : ''}>
+          {checks.hasUpper ? '✓' : '•'} Uppercase letter
+        </span>
+        <span className={checks.hasLower ? 'text-success' : ''}>
+          {checks.hasLower ? '✓' : '•'} Lowercase letter
+        </span>
+      </div>
+    </div>
+  )
 }
 
 function resolvePostAuthDestination(
@@ -79,12 +123,13 @@ export function LoginForm({
 }: {
   nextUrl?: string
 }) {
-  const { signInWithGoogle } = useFirebase()
+  const { signInWithGoogle, loginWithEmailPassword } = useFirebase()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const submittingRef = useRef(false)
 
   function navigateAfterAuth(
     role: string,
@@ -98,41 +143,58 @@ export function LoginForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (submittingRef.current || loading) return
     setError('')
+
+    if (!isValidEmailFormat(email)) {
+      setError('Please enter a valid email address.')
+      return
+    }
+    if (!password) {
+      setError('Please enter your password.')
+      return
+    }
+
+    submittingRef.current = true
     setLoading(true)
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(data.error || 'Invalid email or password.')
+      const result = await loginWithEmailPassword(email, password)
+      if (result.needsEmailVerification) {
+        window.location.assign('/verify-email')
+        return
+      }
+      if (!result.session) {
+        setError('Unable to establish your session. Please try again.')
         setLoading(false)
+        submittingRef.current = false
         return
       }
       navigateAfterAuth(
-        data.user?.activeRole || 'student',
-        Boolean(data.hasTutorApplication),
-        Boolean(data.isVerifiedTutor),
+        result.session.user.activeRole,
+        result.session.hasTutorApplication,
+        result.session.isVerifiedTutor,
       )
-    } catch {
-      setError('Unable to sign in right now. Please check your connection and try again.')
+    } catch (err) {
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'login')
+      setError(friendly || 'Unable to sign in right now. Please check your credentials and try again.')
       setLoading(false)
+      submittingRef.current = false
     }
   }
 
   async function handleGoogleLogin() {
+    if (submittingRef.current || loading) return
     setError('')
+    submittingRef.current = true
     setLoading(true)
     try {
       const { user, hasTutorApplication, isVerifiedTutor } = await signInWithGoogle()
       navigateAfterAuth(user.activeRole, hasTutorApplication, isVerifiedTutor)
     } catch (err) {
-      const friendly = getFriendlyGoogleAuthMessage(err)
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'google')
       if (friendly) setError(friendly)
       setLoading(false)
+      submittingRef.current = false
     }
   }
 
@@ -140,11 +202,16 @@ export function LoginForm({
     <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
       <div className="flex flex-col gap-1.5 text-center">
         <h1 className="text-2xl font-bold">Welcome back</h1>
-        <p className="text-sm text-muted-foreground">Sign in to continue learning or teaching on Nexus E-Learning.</p>
+        <p className="text-sm text-muted-foreground">
+          Sign in to continue learning or teaching on Nexus E-Learning.
+        </p>
       </div>
 
       {error && (
-        <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
           <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
@@ -157,7 +224,7 @@ export function LoginForm({
         disabled={loading}
         onClick={handleGoogleLogin}
       >
-        <LogIn className="size-4" aria-hidden="true" />
+        {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <LogIn className="size-4" aria-hidden="true" />}
         Continue with Google
       </Button>
 
@@ -167,7 +234,7 @@ export function LoginForm({
         <div className="grow border-t" />
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="login-email" className="text-sm font-medium">
             Email
@@ -214,7 +281,8 @@ export function LoginForm({
           </div>
         </div>
 
-        <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
+        <Button type="submit" variant="outline" size="lg" className="h-10 gap-2" disabled={loading}>
+          {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
           {loading ? 'Signing in...' : 'Sign in with password'}
         </Button>
       </form>
@@ -239,13 +307,14 @@ export function LoginForm({
 }
 
 export function StudentRegisterForm() {
-  const { signInWithGoogle } = useFirebase()
+  const { signInWithGoogle, registerWithEmailPassword } = useFirebase()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [educationLevel, setEducationLevel] = useState('Senior School')
+  const [educationLevel, setEducationLevel] = useState<EducationLevel>('Senior School')
   const [isMinor, setIsMinor] = useState(false)
   const [guardianName, setGuardianName] = useState('')
   const [guardianRelationship, setGuardianRelationship] = useState('Parent')
@@ -253,53 +322,101 @@ export function StudentRegisterForm() {
   const [guardianEmail, setGuardianEmail] = useState('')
   const [guardianConsent, setGuardianConsent] = useState(false)
   const [error, setError] = useState('')
+  const [successMsg, setSuccessMsg] = useState('')
   const [loading, setLoading] = useState(false)
+  const submittingRef = useRef(false)
 
   async function handleGoogleSignup() {
+    if (submittingRef.current || loading) return
     setError('')
+    submittingRef.current = true
     setLoading(true)
     try {
       const { user } = await signInWithGoogle('student')
       window.location.assign(resolvePostAuthDestination(user.activeRole))
     } catch (err) {
-      const friendly = getFriendlyGoogleAuthMessage(err)
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'google')
       if (friendly) setError(friendly)
       setLoading(false)
+      submittingRef.current = false
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (submittingRef.current || loading) return
     setError('')
+    setSuccessMsg('')
+
+    if (fullName.trim().length < 2) {
+      setError('Please enter your full name (at least 2 characters).')
+      return
+    }
+    if (!isValidEmailFormat(email)) {
+      setError('Please enter a valid email address.')
+      return
+    }
+    if (phone.trim() && !isValidPhoneFormat(phone)) {
+      setError('Please enter a valid phone number (9 to 15 digits, e.g. +254712345678).')
+      return
+    }
+    const pwChecks = evaluatePassword(password)
+    if (!pwChecks.isAcceptable) {
+      setError('Password must be at least 8 characters and include letters and at least 1 number.')
+      return
+    }
+    if (password !== confirmPassword) {
+      setError('Password and confirmation password do not match.')
+      return
+    }
+    if (isMinor) {
+      if (guardianName.trim().length < 2 || !guardianRelationship.trim()) {
+        setError('Please enter your parent or legal guardian details.')
+        return
+      }
+      if (!isValidPhoneFormat(guardianPhone)) {
+        setError('Please enter a valid parent or guardian phone number.')
+        return
+      }
+      if (!isValidEmailFormat(guardianEmail)) {
+        setError('Please enter a valid parent or guardian email address.')
+        return
+      }
+      if (!guardianConsent) {
+        setError('Guardian consent is required for learners under 18.')
+        return
+      }
+    }
+
+    submittingRef.current = true
     setLoading(true)
     try {
-      const res = await fetch('/api/auth/register/student', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName,
-          email,
-          phone,
-          password,
-          educationLevel,
-          isMinor,
-          guardianName,
-          guardianRelationship,
-          guardianPhone,
-          guardianEmail,
-          guardianConsent,
-        }),
+      const result = await registerWithEmailPassword({
+        intendedRole: 'student',
+        fullName: fullName.trim(),
+        email: email.trim(),
+        phone: phone.trim() || undefined,
+        password,
+        educationLevel,
+        isMinor,
+        guardianName: isMinor ? guardianName.trim() : undefined,
+        guardianRelationship: isMinor ? guardianRelationship.trim() : undefined,
+        guardianPhone: isMinor ? guardianPhone.trim() : undefined,
+        guardianEmail: isMinor ? guardianEmail.trim() : undefined,
+        guardianConsent: isMinor ? guardianConsent : undefined,
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(data.error || 'Unable to create your student account.')
-        setLoading(false)
+
+      if (result.needsEmailVerification) {
+        setSuccessMsg('Account created! Redirecting to email verification...')
+        window.location.assign('/verify-email?registered=student')
         return
       }
       window.location.assign('/student/dashboard')
-    } catch {
-      setError('Unable to create your student account right now. Please try again.')
+    } catch (err) {
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'register')
+      setError(friendly || 'Unable to create your student account right now. Please try again.')
       setLoading(false)
+      submittingRef.current = false
     }
   }
 
@@ -316,9 +433,22 @@ export function StudentRegisterForm() {
       </div>
 
       {error && (
-        <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
           <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {successMsg && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-success/30 bg-success/10 p-3 text-sm text-success"
+        >
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{successMsg}</span>
         </div>
       )}
 
@@ -339,9 +469,11 @@ export function StudentRegisterForm() {
         <div className="grow border-t" />
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="stu-name" className="text-sm font-medium">Full name</label>
+          <label htmlFor="stu-name" className="text-sm font-medium">
+            Full name <span className="text-destructive">*</span>
+          </label>
           <input
             id="stu-name"
             type="text"
@@ -354,7 +486,9 @@ export function StudentRegisterForm() {
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="stu-email" className="text-sm font-medium">Email</label>
+            <label htmlFor="stu-email" className="text-sm font-medium">
+              Email <span className="text-destructive">*</span>
+            </label>
             <input
               id="stu-email"
               type="email"
@@ -366,7 +500,9 @@ export function StudentRegisterForm() {
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="stu-phone" className="text-sm font-medium">Phone (M-Pesa, optional)</label>
+            <label htmlFor="stu-phone" className="text-sm font-medium">
+              Phone (M-Pesa, optional)
+            </label>
             <input
               id="stu-phone"
               type="tel"
@@ -379,16 +515,22 @@ export function StudentRegisterForm() {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="stu-level" className="text-sm font-medium">Education level</label>
+          <label htmlFor="stu-level" className="text-sm font-medium">
+            Education level
+          </label>
           <select
             id="stu-level"
             value={educationLevel}
-            onChange={(e) => setEducationLevel(e.target.value)}
+            onChange={(e) => setEducationLevel(e.target.value as EducationLevel)}
             className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            {['Primary', 'Junior School', 'Senior School', 'University', 'Professional'].map((l) => (
-              <option key={l} value={l}>{l}</option>
-            ))}
+            {(['Primary', 'Junior School', 'Senior School', 'University', 'Professional'] as EducationLevel[]).map(
+              (l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ),
+            )}
           </select>
         </div>
 
@@ -425,7 +567,7 @@ export function StudentRegisterForm() {
               <input
                 type="tel"
                 required
-                placeholder="Guardian phone"
+                placeholder="Guardian phone (+2547...)"
                 value={guardianPhone}
                 onChange={(e) => setGuardianPhone(e.target.value)}
                 className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
@@ -453,7 +595,9 @@ export function StudentRegisterForm() {
         )}
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="stu-password" className="text-sm font-medium">Password (8+ characters)</label>
+          <label htmlFor="stu-password" className="text-sm font-medium">
+            Password <span className="text-destructive">*</span>
+          </label>
           <div className="relative">
             <input
               id="stu-password"
@@ -474,9 +618,30 @@ export function StudentRegisterForm() {
               {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
             </button>
           </div>
+          <PasswordStrengthChecklist password={password} />
         </div>
 
-        <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="stu-confirm-password" className="text-sm font-medium">
+            Confirm password <span className="text-destructive">*</span>
+          </label>
+          <input
+            id="stu-confirm-password"
+            type={showPassword ? 'text' : 'password'}
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+          {confirmPassword && confirmPassword !== password && (
+            <p className="text-xs text-destructive">Passwords do not match.</p>
+          )}
+        </div>
+
+        <Button type="submit" variant="outline" size="lg" className="h-10 gap-2" disabled={loading}>
+          {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
           {loading ? 'Creating student account...' : 'Create student account'}
         </Button>
       </form>
@@ -503,7 +668,7 @@ export function StudentRegisterForm() {
 }
 
 export function TutorRegisterForm() {
-  const { signInWithGoogle } = useFirebase()
+  const { signInWithGoogle, registerWithEmailPassword } = useFirebase()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
@@ -512,12 +677,17 @@ export function TutorRegisterForm() {
   >('Academic School')
   const [primarySubject, setPrimarySubject] = useState('Mathematics')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
+  const [successMsg, setSuccessMsg] = useState('')
   const [loading, setLoading] = useState(false)
+  const submittingRef = useRef(false)
 
   async function handleGoogleSignup() {
+    if (submittingRef.current || loading) return
     setError('')
+    submittingRef.current = true
     setLoading(true)
     try {
       const { user, isVerifiedTutor } = await signInWithGoogle('tutor', {
@@ -534,39 +704,68 @@ export function TutorRegisterForm() {
         window.location.assign('/tutor/application')
       }
     } catch (err) {
-      const friendly = getFriendlyGoogleAuthMessage(err)
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'google')
       if (friendly) setError(friendly)
       setLoading(false)
+      submittingRef.current = false
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (submittingRef.current || loading) return
     setError('')
+    setSuccessMsg('')
+
+    if (fullName.trim().length < 2) {
+      setError('Please enter your full legal name as shown on your National ID or passport.')
+      return
+    }
+    if (!isValidEmailFormat(email)) {
+      setError('Please enter a valid email address.')
+      return
+    }
+    if (!isValidPhoneFormat(phone)) {
+      setError('Please enter a valid contact phone number (9 to 15 digits, e.g. +254712345678).')
+      return
+    }
+    if (primarySubject.trim().length < 2) {
+      setError('Please specify your primary teaching subject.')
+      return
+    }
+    const pwChecks = evaluatePassword(password)
+    if (!pwChecks.isAcceptable) {
+      setError('Password must be at least 8 characters and include letters and at least 1 number.')
+      return
+    }
+    if (password !== confirmPassword) {
+      setError('Password and confirmation password do not match.')
+      return
+    }
+
+    submittingRef.current = true
     setLoading(true)
     try {
-      const res = await fetch('/api/auth/register/tutor', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName,
-          email,
-          phone,
-          teachingType,
-          primarySubject,
-          password,
-        }),
+      const result = await registerWithEmailPassword({
+        intendedRole: 'tutor',
+        fullName: fullName.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        teachingType,
+        primarySubject: primarySubject.trim(),
+        password,
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(data.error || 'Unable to create your tutor account.')
-        setLoading(false)
+      if (result.needsEmailVerification) {
+        setSuccessMsg('Tutor account created! Redirecting to email verification...')
+        window.location.assign('/verify-email?registered=tutor')
         return
       }
       window.location.assign('/tutor/application')
-    } catch {
-      setError('Unable to create your tutor account right now. Please try again.')
+    } catch (err) {
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'register')
+      setError(friendly || 'Unable to create your tutor account right now. Please try again.')
       setLoading(false)
+      submittingRef.current = false
     }
   }
 
@@ -585,9 +784,22 @@ export function TutorRegisterForm() {
       </div>
 
       {error && (
-        <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
           <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {successMsg && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-success/30 bg-success/10 p-3 text-sm text-success"
+        >
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{successMsg}</span>
         </div>
       )}
 
@@ -608,9 +820,11 @@ export function TutorRegisterForm() {
         <div className="grow border-t" />
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="tut-name" className="text-sm font-medium">Full legal name</label>
+          <label htmlFor="tut-name" className="text-sm font-medium">
+            Full legal name <span className="text-destructive">*</span>
+          </label>
           <input
             id="tut-name"
             type="text"
@@ -625,7 +839,9 @@ export function TutorRegisterForm() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="tut-email" className="text-sm font-medium">Email</label>
+            <label htmlFor="tut-email" className="text-sm font-medium">
+              Email <span className="text-destructive">*</span>
+            </label>
             <input
               id="tut-email"
               type="email"
@@ -637,7 +853,9 @@ export function TutorRegisterForm() {
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="tut-phone" className="text-sm font-medium">Phone (M-Pesa / Contact)</label>
+            <label htmlFor="tut-phone" className="text-sm font-medium">
+              Phone (M-Pesa / Contact) <span className="text-destructive">*</span>
+            </label>
             <input
               id="tut-phone"
               type="tel"
@@ -652,7 +870,9 @@ export function TutorRegisterForm() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="tut-type" className="text-sm font-medium">Teaching category</label>
+            <label htmlFor="tut-type" className="text-sm font-medium">
+              Teaching category
+            </label>
             <select
               id="tut-type"
               value={teachingType}
@@ -664,12 +884,16 @@ export function TutorRegisterForm() {
               className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               {['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages'].map((t) => (
-                <option key={t} value={t}>{t}</option>
+                <option key={t} value={t}>
+                  {t}
+                </option>
               ))}
             </select>
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="tut-subject" className="text-sm font-medium">Primary subject</label>
+            <label htmlFor="tut-subject" className="text-sm font-medium">
+              Primary subject <span className="text-destructive">*</span>
+            </label>
             <input
               id="tut-subject"
               type="text"
@@ -683,7 +907,9 @@ export function TutorRegisterForm() {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="tut-password" className="text-sm font-medium">Password (8+ characters)</label>
+          <label htmlFor="tut-password" className="text-sm font-medium">
+            Password <span className="text-destructive">*</span>
+          </label>
           <div className="relative">
             <input
               id="tut-password"
@@ -704,9 +930,30 @@ export function TutorRegisterForm() {
               {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
             </button>
           </div>
+          <PasswordStrengthChecklist password={password} />
         </div>
 
-        <Button type="submit" variant="outline" size="lg" className="h-10" disabled={loading}>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="tut-confirm-password" className="text-sm font-medium">
+            Confirm password <span className="text-destructive">*</span>
+          </label>
+          <input
+            id="tut-confirm-password"
+            type={showPassword ? 'text' : 'password'}
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+          {confirmPassword && confirmPassword !== password && (
+            <p className="text-xs text-destructive">Passwords do not match.</p>
+          )}
+        </div>
+
+        <Button type="submit" variant="outline" size="lg" className="h-10 gap-2" disabled={loading}>
+          {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
           {loading ? 'Creating tutor account...' : 'Create tutor account & continue'}
         </Button>
       </form>
@@ -732,25 +979,270 @@ export function TutorRegisterForm() {
   )
 }
 
+export function VerifyEmailForm({
+  registeredRole,
+}: {
+  registeredRole?: 'student' | 'tutor'
+}) {
+  const {
+    firebaseUser,
+    authReady,
+    profileError,
+    profileSyncing,
+    resendVerificationEmail,
+    refreshVerificationAndSync,
+    retryProfileSync,
+    signOutFirebase,
+  } = useFirebase()
+  const [statusMessage, setStatusMessage] = useState('')
+  const [error, setError] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [resending, setResending] = useState(false)
+  const [cooldownSec, setCooldownSec] = useState(0)
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return
+    const timer = setTimeout(() => setCooldownSec((prev) => Math.max(0, prev - 1)), 1000)
+    return () => clearTimeout(timer)
+  }, [cooldownSec])
+
+  async function handleCheckVerification() {
+    if (checking) return
+    setError('')
+    setStatusMessage('')
+    setChecking(true)
+    try {
+      const { verified, session } = await refreshVerificationAndSync()
+      if (!verified) {
+        setStatusMessage(
+          'Your email is not verified yet. Please click the verification link in your inbox (or spam folder), then click this button again.',
+        )
+        setChecking(false)
+        return
+      }
+      if (session) {
+        const dest = resolvePostAuthDestination(
+          session.user.activeRole,
+          undefined,
+          session.hasTutorApplication || registeredRole === 'tutor',
+          session.isVerifiedTutor,
+        )
+        window.location.assign(dest)
+        return
+      }
+      window.location.assign(registeredRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
+    } catch (err) {
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'verify')
+      setError(friendly || 'Unable to check verification status right now.')
+      setChecking(false)
+    }
+  }
+
+  async function handleResend() {
+    if (resending || cooldownSec > 0) return
+    setError('')
+    setStatusMessage('')
+    setResending(true)
+    try {
+      await resendVerificationEmail()
+      setStatusMessage('A fresh verification link has been sent to your email address.')
+      setCooldownSec(60)
+    } catch (err) {
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'verify')
+      setError(friendly || 'Unable to resend verification email right now.')
+    } finally {
+      setResending(false)
+    }
+  }
+
+  async function handleRetryProfile() {
+    setError('')
+    try {
+      const session = await retryProfileSync()
+      if (session && (session.user.emailVerified || session.isAdminEmail)) {
+        const dest = resolvePostAuthDestination(
+          session.user.activeRole,
+          undefined,
+          session.hasTutorApplication,
+          session.isVerifiedTutor,
+        )
+        window.location.assign(dest)
+      } else {
+        setStatusMessage('Your profile record is now saved. Verify your email link to continue.')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save profile right now. Please try again.')
+    }
+  }
+
+  async function handleSignOut() {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
+    await signOutFirebase().catch(() => {})
+    window.location.assign('/login')
+  }
+
+  return (
+    <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
+      <div className="flex flex-col items-center gap-2 text-center">
+        <div className="flex size-12 items-center justify-center rounded-full bg-brand-royal/10 text-brand-royal">
+          <MailCheck className="size-6" aria-hidden="true" />
+        </div>
+        <h1 className="text-2xl font-bold">Verify your email address</h1>
+        <p className="text-sm text-muted-foreground">
+          {firebaseUser?.email
+            ? `We sent a verification link to ${firebaseUser.email}. Verify your email to activate your ${registeredRole === 'tutor' ? 'tutor onboarding' : 'Nexus E-Learning'} account.`
+            : 'Open the verification link sent to your email address to activate your Nexus E-Learning account.'}
+        </p>
+      </div>
+
+      {profileError && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>{profileError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleRetryProfile}
+            disabled={profileSyncing}
+            className="w-fit gap-2"
+          >
+            {profileSyncing && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+            Retry profile setup
+          </Button>
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {statusMessage && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-brand-royal/30 bg-brand-royal/10 p-3 text-sm text-foreground"
+        >
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-brand-royal" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {!authReady ? (
+        <div className="flex items-center justify-center gap-2 py-4 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          Checking account status...
+        </div>
+      ) : firebaseUser ? (
+        <div className="flex flex-col gap-3">
+          <Button
+            type="button"
+            size="lg"
+            className="h-10 gap-2"
+            disabled={checking || profileSyncing}
+            onClick={handleCheckVerification}
+          >
+            {checking ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="size-4" aria-hidden="true" />
+            )}
+            {checking ? 'Checking verification...' : "I've verified my email"}
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="h-10"
+            disabled={resending || cooldownSec > 0}
+            onClick={handleResend}
+          >
+            {resending
+              ? 'Sending link...'
+              : cooldownSec > 0
+                ? `Resend email available in ${cooldownSec}s`
+                : 'Resend verification email'}
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="gap-2 text-muted-foreground"
+            onClick={handleSignOut}
+          >
+            <LogOut className="size-4" aria-hidden="true" />
+            Sign out or use a different email
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3 text-center">
+          <p className="text-sm text-muted-foreground">
+            Sign in with your registered email and password to resend or confirm your verification link.
+          </p>
+          <Link href="/login" className="inline-flex h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground">
+            Go to sign in
+          </Link>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ForgotPasswordForm() {
+  const { sendPasswordReset } = useFirebase()
   const [email, setEmail] = useState('')
   const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
   const [devToken, setDevToken] = useState('')
   const [loading, setLoading] = useState(false)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    setLoading(true)
+    setError('')
     setMessage('')
+    setDevToken('')
+    if (!isValidEmailFormat(email)) {
+      setError('Please enter a valid email address.')
+      return
+    }
+
+    setLoading(true)
     try {
-      const res = await fetch('/api/auth/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
-      })
-      const data = await res.json()
-      setMessage(data.message || 'Reset instructions sent.')
-      if (data.resetToken) setDevToken(data.resetToken)
+      try {
+        await sendPasswordReset(email)
+        setMessage(
+          'If an account matches that email, a password reset link has been sent. Please check your inbox and spam folder.',
+        )
+      } catch (fbErr) {
+        const res = await fetch('/api/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email.trim() }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          const friendly = getFriendlyFirebaseAuthMessage(fbErr, 'reset')
+          setError(friendly || data.error || 'Unable to send recovery instructions.')
+          return
+        }
+        setMessage(
+          data.message ||
+            'If an account matches that email, reset instructions have been issued.',
+        )
+        if (data.resetToken) setDevToken(data.resetToken)
+      }
     } finally {
       setLoading(false)
     }
@@ -760,13 +1252,21 @@ export function ForgotPasswordForm() {
     <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
       <div className="flex flex-col gap-1.5 text-center">
         <h1 className="text-2xl font-bold">Reset your password</h1>
-        <p className="text-sm text-muted-foreground">Enter your account email to receive a password recovery token.</p>
+        <p className="text-sm text-muted-foreground">
+          Enter your account email to receive a password reset link.
+        </p>
       </div>
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
       {message && (
         <div role="status" className="flex flex-col gap-2 rounded-lg border border-success/30 bg-success/10 p-3 text-sm">
-          <div className="flex items-center gap-2 font-medium text-success">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
-            {message}
+          <div className="flex items-start gap-2 font-medium text-success">
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>{message}</span>
           </div>
           {devToken && (
             <p className="font-mono text-xs text-muted-foreground">
@@ -778,20 +1278,24 @@ export function ForgotPasswordForm() {
           )}
         </div>
       )}
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="fp-email" className="text-sm font-medium">Email</label>
+          <label htmlFor="fp-email" className="text-sm font-medium">
+            Email
+          </label>
           <input
             id="fp-email"
             type="email"
             required
+            autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           />
         </div>
-        <Button type="submit" size="lg" className="h-10" disabled={loading}>
-          {loading ? 'Sending...' : 'Send recovery instructions'}
+        <Button type="submit" size="lg" className="h-10 gap-2" disabled={loading}>
+          {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+          {loading ? 'Sending...' : 'Send recovery link'}
         </Button>
       </form>
       <Link href="/login" className="text-center text-sm font-medium text-brand-royal hover:underline">
@@ -801,32 +1305,69 @@ export function ForgotPasswordForm() {
   )
 }
 
-export function ResetPasswordForm({ initialToken = '' }: { initialToken?: string }) {
+export function ResetPasswordForm({
+  initialToken = '',
+  oobCode = '',
+  mode = '',
+}: {
+  initialToken?: string
+  oobCode?: string
+  mode?: string
+}) {
   const router = useRouter()
+  const { confirmPasswordResetCode } = useFirebase()
   const [token, setToken] = useState(initialToken)
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
   const [loading, setLoading] = useState(false)
 
+  const isFirebaseCodeMode = Boolean(oobCode && (!mode || mode === 'resetPassword'))
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
+
+    const pwChecks = evaluatePassword(password)
+    if (!pwChecks.isAcceptable) {
+      setError('New password must be at least 8 characters and include letters and at least 1 number.')
+      return
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.')
+      return
+    }
+
     setLoading(true)
     try {
+      if (isFirebaseCodeMode) {
+        await confirmPasswordResetCode(oobCode, password)
+        setDone(true)
+        setTimeout(() => router.push('/login'), 1400)
+        return
+      }
+
+      if (!token.trim()) {
+        setError('Reset token is required. Use the reset link sent to your email.')
+        return
+      }
       const res = await fetch('/api/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, password }),
+        body: JSON.stringify({ token: token.trim(), password }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setError(data.error || 'Reset failed.')
         return
       }
       setDone(true)
-      setTimeout(() => router.push('/login'), 1200)
+      setTimeout(() => router.push('/login'), 1400)
+    } catch (err) {
+      const friendly = getFriendlyFirebaseAuthMessage(err, 'reset')
+      setError(friendly || 'Unable to reset password. Request a new recovery link and try again.')
     } finally {
       setLoading(false)
     }
@@ -836,12 +1377,16 @@ export function ResetPasswordForm({ initialToken = '' }: { initialToken?: string
     <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
       <div className="flex flex-col gap-1.5 text-center">
         <h1 className="text-2xl font-bold">Choose a new password</h1>
-        <p className="text-sm text-muted-foreground">Enter your recovery token and a strong new password.</p>
+        <p className="text-sm text-muted-foreground">
+          {isFirebaseCodeMode
+            ? 'Set a strong new password for your Nexus E-Learning account.'
+            : 'Enter your recovery token and a strong new password.'}
+        </p>
       </div>
       {error && (
-        <div role="alert" className="flex items-center gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
-          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-          {error}
+        <div role="alert" className="flex items-start gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
         </div>
       )}
       {done && (
@@ -850,26 +1395,33 @@ export function ResetPasswordForm({ initialToken = '' }: { initialToken?: string
           Password updated! Redirecting to sign in...
         </div>
       )}
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+        {!isFirebaseCodeMode && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="rp-token" className="text-sm font-medium">
+              Reset token
+            </label>
+            <input
+              id="rp-token"
+              type="text"
+              required
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              className="h-10 rounded-lg border border-input bg-background px-3 font-mono text-sm"
+            />
+          </div>
+        )}
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="rp-token" className="text-sm font-medium">Reset token</label>
-          <input
-            id="rp-token"
-            type="text"
-            required
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            className="h-10 rounded-lg border border-input bg-background px-3 font-mono text-sm"
-          />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="rp-password" className="text-sm font-medium">New password</label>
+          <label htmlFor="rp-password" className="text-sm font-medium">
+            New password
+          </label>
           <div className="relative">
             <input
               id="rp-password"
               type={showPassword ? 'text' : 'password'}
               required
               minLength={8}
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="h-10 w-full rounded-lg border border-input bg-background px-3 pr-10 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -883,11 +1435,34 @@ export function ResetPasswordForm({ initialToken = '' }: { initialToken?: string
               {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
             </button>
           </div>
+          <PasswordStrengthChecklist password={password} />
         </div>
-        <Button type="submit" size="lg" className="h-10" disabled={loading}>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="rp-confirm-password" className="text-sm font-medium">
+            Confirm new password
+          </label>
+          <input
+            id="rp-confirm-password"
+            type={showPassword ? 'text' : 'password'}
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            className="h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+          {confirmPassword && confirmPassword !== password && (
+            <p className="text-xs text-destructive">Passwords do not match.</p>
+          )}
+        </div>
+        <Button type="submit" size="lg" className="h-10 gap-2" disabled={loading || done}>
+          {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
           {loading ? 'Updating...' : 'Update password'}
         </Button>
       </form>
+      <Link href="/login" className="text-center text-sm font-medium text-brand-royal hover:underline">
+        Back to sign in
+      </Link>
     </div>
   )
 }

@@ -19,6 +19,9 @@ export default async function RegisterPage({
 
   const user = await getAuthenticatedUser()
   if (user) {
+    if (user.emailVerified === false && !user.roles.includes('admin')) {
+      redirect('/verify-email')
+    }
     const store = getStore()
     const isVerifiedTutor = isVerifiedTutorAccount(user, store)
     const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])

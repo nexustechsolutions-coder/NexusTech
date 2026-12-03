@@ -45,9 +45,11 @@ export interface User {
   roles: AppRole[]
   activeRole: AppRole
   emailVerified: boolean
+  accountStatus?: 'active' | 'pending_verification' | 'suspended'
   isSuspended: boolean
   passwordHash?: string
   createdAt: string
+  updatedAt?: string
 }
 
 export interface GuardianConsent {

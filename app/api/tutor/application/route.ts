@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { buildSessionCookieHeader, signSessionToken } from '@/lib/server/auth'
+import { buildSessionCookieHeader, isEmailVerifiedOrAdmin, signSessionToken } from '@/lib/server/auth'
 import { getAuthenticatedUser, upsertTutorApplication } from '@/lib/server/domain'
+import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
 const docSchema = z.object({
@@ -9,6 +10,7 @@ const docSchema = z.object({
   fileName: z.string().min(1).max(180),
   mimeType: z.string().min(3).max(100),
   sizeBytes: z.number().int().positive().max(15_000_000),
+  storagePath: z.string().min(1).max(300).optional(),
 })
 
 const draftSchema = z.object({
@@ -38,13 +40,21 @@ const draftSchema = z.object({
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Please sign in to continue your application.' }, { status: 401 })
+  if (!isEmailVerifiedOrAdmin(user)) {
+    return NextResponse.json(
+      { error: 'Please verify your email address before submitting your tutor application.', code: 'EMAIL_NOT_VERIFIED' },
+      { status: 403 },
+    )
+  }
 
   const store = getStore()
+  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
   const isTutorEligible =
     user.roles.includes('admin') ||
     user.roles.includes('tutor') ||
-    store.tutorApplications.some((a) => a.userId === user.id) ||
-    store.tutorProfiles.some((t) => t.userId === user.id)
+    user.activeRole === 'tutor' ||
+    store.tutorApplications.some((a) => userIds.has(a.userId)) ||
+    store.tutorProfiles.some((t) => userIds.has(t.userId))
 
   if (!isTutorEligible) {
     return NextResponse.json(
@@ -72,8 +82,13 @@ export async function POST(req: NextRequest) {
       email: parsed.data.email.trim() || user.email,
     }
 
-    const application = upsertTutorApplication(user.id, input)
-    const res = NextResponse.json({ application })
+    const application = upsertTutorApplication(user.id, input, user.firebaseUid)
+    const docTokens: Record<string, string> = {}
+    for (const d of application.documents) {
+      docTokens[d.id] = createSignedFileToken('tutor_document', d.id, user.id, 600)
+    }
+
+    const res = NextResponse.json({ application, docTokens })
     if (!user.roles.includes('admin')) {
       const updatedToken = signSessionToken(user.id, user.activeRole, undefined, {
         email: user.email,

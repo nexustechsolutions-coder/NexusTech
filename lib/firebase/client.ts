@@ -1,14 +1,19 @@
 'use client'
 
 import { getApp, getApps, initializeApp } from 'firebase/app'
-import { GoogleAuthProvider, getAuth } from 'firebase/auth'
+import { GoogleAuthProvider, browserLocalPersistence, getAuth, setPersistence } from 'firebase/auth'
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore'
+import { getStorage } from 'firebase/storage'
 import firebaseConfig from '../../firebase-applet-config.json'
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig)
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId)
 export const auth = getAuth(app)
+if (typeof window !== 'undefined') {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {})
+}
+export const storage = getStorage(app)
 export const googleProvider = new GoogleAuthProvider()
 googleProvider.setCustomParameters({ prompt: 'select_account' })
 

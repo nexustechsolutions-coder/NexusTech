@@ -37,11 +37,12 @@ import type {
   TutorReview,
   User,
 } from '@/lib/types'
-import { OperationType, db, handleFirestoreError } from './client'
+import { OperationType, auth, db, handleFirestoreError } from './client'
 import {
   clampId,
   clampStr,
   clampStrList,
+  type UserPrivateOnboardingHints,
   toFirestoreAssessment,
   toFirestoreAssessmentAttempt,
   toFirestoreAuditLog,
@@ -110,7 +111,12 @@ export interface HydrateStorePayload {
   conversations?: Partial<Conversation>[]
   notifications?: Partial<NotificationItem>[]
   complaints?: Partial<Complaint>[]
-  userPrivate?: Partial<StudentProfile> & { phone?: string }
+  userPrivate?: Partial<StudentProfile> & {
+    phone?: string
+    intendedRole?: 'student' | 'tutor'
+    teachingType?: TutorApplication['teachingType']
+    primarySubject?: string
+  }
 }
 
 function normalizeDocData(raw: Record<string, unknown>): Record<string, unknown> {
@@ -185,25 +191,88 @@ async function safeUpsertDoc(
   }
 }
 
-export async function checkExistingFirebaseAccountRole(uid: string): Promise<{
+function isTransientFirestoreError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase()
+  if (msg.includes('permission-denied') || msg.includes('missing or insufficient permissions')) {
+    return false
+  }
+  return (
+    msg.includes('unavailable') ||
+    msg.includes('deadline-exceeded') ||
+    msg.includes('network') ||
+    msg.includes('offline') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('aborted') ||
+    msg.includes('internal')
+  )
+}
+
+async function retryFirestoreOp<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await fn()
+    } catch (error) {
+      lastError = error
+      if (i >= attempts - 1 || !isTransientFirestoreError(error)) {
+        throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250 * (i + 1)))
+    }
+  }
+  throw lastError
+}
+
+export async function getUserProfileDocs(uid: string): Promise<{
+  publicExists: boolean
+  privateExists: boolean
+  userPublic?: Record<string, unknown>
+  userPrivate?: Record<string, unknown>
+}> {
+  const cleanUid = clampId(uid)
+  const [pubSnap, privSnap] = await retryFirestoreOp(() =>
+    Promise.all([
+      safeGetDoc(['users', cleanUid]),
+      safeGetDoc(['users', cleanUid, 'private', 'info']),
+    ]),
+  )
+  return {
+    publicExists: pubSnap.exists(),
+    privateExists: privSnap.exists(),
+    userPublic: pubSnap.exists() ? normalizeDocData(pubSnap.data()) : undefined,
+    userPrivate: privSnap.exists() ? normalizeDocData(privSnap.data()) : undefined,
+  }
+}
+
+export async function checkExistingFirebaseAccountRole(
+  uid: string,
+  emailVerified = true,
+): Promise<{
   exists: boolean
   roles: User['roles']
   hasTutorRecord: boolean
 }> {
   const cleanUid = clampId(uid)
-  const [userSnap, apps, profiles] = await Promise.all([
-    safeGetDoc(['users', cleanUid]),
-    safeListQuery('tutorApplications', where('userId', '==', cleanUid)),
-    safeListQuery('tutorProfiles', where('userId', '==', cleanUid)),
-  ])
+  const [userSnap, privateSnap, apps, profiles] = await retryFirestoreOp(() =>
+    Promise.all([
+      safeGetDoc(['users', cleanUid]),
+      safeGetDoc(['users', cleanUid, 'private', 'info']),
+      emailVerified ? safeListQuery('tutorApplications', where('userId', '==', cleanUid)) : Promise.resolve([]),
+      emailVerified ? safeListQuery('tutorProfiles', where('userId', '==', cleanUid)) : Promise.resolve([]),
+    ]),
+  )
 
   const userData = userSnap.exists() ? normalizeDocData(userSnap.data()) : undefined
+  const privateData = privateSnap.exists() ? normalizeDocData(privateSnap.data()) : undefined
   const roles = Array.isArray(userData?.roles) ? (userData.roles as User['roles']) : []
   const hasTutorRecord =
-    roles.includes('tutor') || apps.length > 0 || profiles.length > 0
+    roles.includes('tutor') ||
+    privateData?.intendedRole === 'tutor' ||
+    apps.length > 0 ||
+    profiles.length > 0
 
   return {
-    exists: userSnap.exists() || apps.length > 0 || profiles.length > 0,
+    exists: userSnap.exists() || privateSnap.exists() || apps.length > 0 || profiles.length > 0,
     roles,
     hasTutorRecord,
   }
@@ -214,37 +283,53 @@ export async function ensureFirebaseUserDocs(params: {
   user: User
   studentProfile?: StudentProfile
   isAdminEmail: boolean
+  onboardingHints?: UserPrivateOnboardingHints
 }) {
   const uid = clampId(params.uid)
-  if (params.isAdminEmail) {
-    const adminSnap = await safeGetDoc(['admins', uid])
+  if (params.isAdminEmail && params.user.emailVerified !== false) {
+    const adminSnap = await retryFirestoreOp(() => safeGetDoc(['admins', uid]))
     if (!adminSnap.exists()) {
       try {
-        await setDoc(doc(db, 'admins', uid), {
-          uid,
-          email: clampStr(params.user.email, 254),
-          createdAt: serverTimestamp(),
-        })
+        await retryFirestoreOp(() =>
+          setDoc(doc(db, 'admins', uid), {
+            uid,
+            email: clampStr(params.user.email, 254),
+            createdAt: serverTimestamp(),
+          }),
+        )
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `admins/${uid}`)
       }
     }
   }
 
-  await safeUpsertDoc(['users', uid], (createdAtVal, isCreate, existingData) => {
-    if (!isCreate && existingData && !params.isAdminEmail) {
+  const existingUserSnap = await retryFirestoreOp(() => safeGetDoc(['users', uid]))
+  const canUpdateExisting = params.user.emailVerified !== false
+  if (!existingUserSnap.exists()) {
+    const safeNewUser: User = !params.isAdminEmail
+      ? { ...params.user, id: uid, roles: ['student'], activeRole: 'student', isSuspended: false }
+      : { ...params.user, id: uid }
+    const payload = toFirestoreUserPublic(safeNewUser, serverTimestamp(), true)
+    try {
+      await retryFirestoreOp(() => setDoc(doc(db, 'users', uid), payload))
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}`)
+    }
+  } else if (canUpdateExisting) {
+    const existingData = existingUserSnap.data()
+    if (!params.isAdminEmail) {
       const existingRoles =
         Array.isArray(existingData.roles) && existingData.roles.length > 0
           ? (existingData.roles as User['roles'])
-          : params.user.roles
+          : (['student'] as User['roles'])
       const existingActiveRole =
         typeof existingData.activeRole === 'string' &&
         existingRoles.includes(existingData.activeRole as User['activeRole'])
           ? (existingData.activeRole as User['activeRole'])
-          : params.user.activeRole
+          : existingRoles[0]
       const existingSuspended =
         typeof existingData.isSuspended === 'boolean' ? existingData.isSuspended : params.user.isSuspended
-      return {
+      const payload = {
         uid,
         fullName: clampStr(
           (typeof existingData.fullName === 'string' && existingData.fullName) || params.user.fullName || 'Learner',
@@ -254,23 +339,94 @@ export async function ensureFirebaseUserDocs(params: {
         roles: existingRoles.slice(0, 3),
         activeRole: existingActiveRole,
         isSuspended: existingSuspended,
-        createdAt: createdAtVal,
+        emailVerified: true,
+        accountStatus: existingSuspended ? 'suspended' : 'active',
+        createdAt: existingData.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       }
+      try {
+        await retryFirestoreOp(() => setDoc(doc(db, 'users', uid), payload))
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`)
+      }
+    } else {
+      const base = toFirestoreUserPublic({ ...params.user, id: uid, emailVerified: true }, serverTimestamp(), false)
+      try {
+        await retryFirestoreOp(() =>
+          setDoc(doc(db, 'users', uid), { ...base, createdAt: existingData.createdAt ?? serverTimestamp() }),
+        )
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`)
+      }
     }
-    const base = toFirestoreUserPublic({ ...params.user, id: uid }, serverTimestamp(), isCreate)
-    return isCreate ? base : { ...base, createdAt: createdAtVal }
-  })
+  }
 
-  await safeUpsertDoc(['users', uid, 'private', 'info'], (createdAtVal, isCreate) => {
-    const base = toFirestoreUserPrivate(
+  const existingPrivSnap = await retryFirestoreOp(() => safeGetDoc(['users', uid, 'private', 'info']))
+  if (!existingPrivSnap.exists()) {
+    const payload = toFirestoreUserPrivate(
       { ...params.user, id: uid },
       params.studentProfile,
       serverTimestamp(),
-      isCreate,
+      true,
+      params.onboardingHints,
     )
-    return isCreate ? base : { ...base, createdAt: createdAtVal }
-  })
+    try {
+      await retryFirestoreOp(() => setDoc(doc(db, 'users', uid, 'private', 'info'), payload))
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/private/info`)
+    }
+  } else if (canUpdateExisting) {
+    const existingPriv = existingPrivSnap.data()
+    const mergedHints: UserPrivateOnboardingHints = {
+      intendedRole:
+        params.onboardingHints?.intendedRole ||
+        (existingPriv.intendedRole === 'tutor' || existingPriv.intendedRole === 'student'
+          ? existingPriv.intendedRole
+          : undefined),
+      teachingType:
+        params.onboardingHints?.teachingType ||
+        (typeof existingPriv.teachingType === 'string'
+          ? (existingPriv.teachingType as TutorApplication['teachingType'])
+          : undefined),
+      primarySubject:
+        params.onboardingHints?.primarySubject ||
+        (typeof existingPriv.primarySubject === 'string' ? existingPriv.primarySubject : undefined),
+    }
+    const mergedUser: User = {
+      ...params.user,
+      id: uid,
+      phone:
+        params.user.phone ||
+        (typeof existingPriv.phone === 'string' ? existingPriv.phone : undefined),
+    }
+    const mergedStudentProfile: StudentProfile | undefined = params.studentProfile || {
+      userId: uid,
+      educationLevel:
+        (existingPriv.educationLevel as StudentProfile['educationLevel']) || 'Senior School',
+      learningInterests: ['Mathematics'],
+      isMinor: Boolean(existingPriv.isMinor),
+      ...(existingPriv.guardian && typeof existingPriv.guardian === 'object'
+        ? { guardian: existingPriv.guardian as StudentProfile['guardian'] }
+        : {}),
+    }
+    const payload = toFirestoreUserPrivate(
+      mergedUser,
+      mergedStudentProfile,
+      serverTimestamp(),
+      false,
+      mergedHints,
+    )
+    try {
+      await retryFirestoreOp(() =>
+        setDoc(doc(db, 'users', uid, 'private', 'info'), {
+          ...payload,
+          createdAt: existingPriv.createdAt ?? serverTimestamp(),
+        }),
+      )
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/private/info`)
+    }
+  }
 }
 
 function excludeDemoRecords<T extends { id?: string; userId?: string }>(items: T[]): T[] {
@@ -379,6 +535,38 @@ export async function fetchUserScopedFromFirestore(
   isAdminUser: boolean,
 ): Promise<HydrateStorePayload> {
   const cleanUid = clampId(uid)
+  const isVerified = isAdminUser || Boolean(auth.currentUser?.emailVerified)
+
+  if (!isVerified) {
+    const [userPublicSnap, privateSnap] = await retryFirestoreOp(() =>
+      Promise.all([
+        safeGetDoc(['users', cleanUid]),
+        safeGetDoc(['users', cleanUid, 'private', 'info']),
+      ]),
+    )
+    return {
+      userPublic: userPublicSnap.exists()
+        ? (normalizeDocData(userPublicSnap.data()) as Partial<User>)
+        : undefined,
+      userPrivate: privateSnap.exists()
+        ? (normalizeDocData(privateSnap.data()) as HydrateStorePayload['userPrivate'])
+        : undefined,
+      courses: [],
+      tutorProfiles: [],
+      tutorApplications: [],
+      enrollments: [],
+      payments: [],
+      commissionAgreements: [],
+      tutorEarnings: [],
+      liveClasses: [],
+      assessments: [],
+      assessmentAttempts: [],
+      courseQuestions: [],
+      notifications: [],
+      complaints: [],
+      conversations: [],
+    }
+  }
 
   const [
     userPublicSnap,
@@ -485,7 +673,7 @@ export async function fetchUserScopedFromFirestore(
     complaints: filterOutDemo(complaints as Partial<Complaint>[]),
     conversations: filterOutDemo(conversations),
     userPrivate: privateSnap.exists()
-      ? (normalizeDocData(privateSnap.data()) as Partial<StudentProfile> & { phone?: string })
+      ? (normalizeDocData(privateSnap.data()) as HydrateStorePayload['userPrivate'])
       : undefined,
   }
 }
@@ -704,9 +892,10 @@ export async function syncExportedSnapshotToFirestore(
   }
 
   // Tutor Applications (admin or applicant)
+  const localUserIds = new Set([uid, clampId(payload.currentUser.id)])
   const writableApps = isAdminUser
     ? payload.tutorApplications
-    : payload.tutorApplications.filter((a) => clampId(a.userId) === uid)
+    : payload.tutorApplications.filter((a) => localUserIds.has(clampId(a.userId)))
   const existingUserApps =
     !isAdminUser && writableApps.length > 0
       ? await safeRawListMap('tutorApplications', where('userId', '==', uid))
@@ -726,12 +915,16 @@ export async function syncExportedSnapshotToFirestore(
     }
     const isCreate = !existingData
     const createdAtVal = isCreate ? serverTimestamp() : existingData?.createdAt ?? serverTimestamp()
-    const base = toFirestoreTutorApplication(app, serverTimestamp(), isCreate)
+    const normalizedApp: TutorApplication = isAdminUser ? app : { ...app, userId: uid }
+    const base = toFirestoreTutorApplication(normalizedApp, serverTimestamp(), isCreate)
     if (!isAdminUser && existingData) {
       if (existingData.reviewerNotes !== undefined) {
         ;(base as Record<string, unknown>).reviewerNotes = existingData.reviewerNotes
       } else {
         delete (base as Record<string, unknown>).reviewerNotes
+      }
+      if (existingData.submittedAt !== undefined && !base.submittedAt) {
+        ;(base as Record<string, unknown>).submittedAt = existingData.submittedAt
       }
       base.identityVerified = Boolean(existingData.identityVerified)
       base.qualificationsVerified = Boolean(existingData.qualificationsVerified)

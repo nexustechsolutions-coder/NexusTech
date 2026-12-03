@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { checkRateLimit } from '@/lib/server/auth'
+import { checkRateLimit, isEmailVerifiedOrAdmin } from '@/lib/server/auth'
 import { getAuthenticatedUser, initiateEnrollmentPayment } from '@/lib/server/domain'
 
 const schema = z.object({
@@ -14,6 +14,12 @@ const schema = z.object({
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Please sign in to enroll.' }, { status: 401 })
+  if (!isEmailVerifiedOrAdmin(user)) {
+    return NextResponse.json(
+      { error: 'Please verify your email address before enrolling in courses.', code: 'EMAIL_NOT_VERIFIED' },
+      { status: 403 },
+    )
+  }
 
   if (!checkRateLimit(`pay-init:${user.id}`, 15, 60_000)) {
     return NextResponse.json({ error: 'Too many checkout requests.' }, { status: 429 })

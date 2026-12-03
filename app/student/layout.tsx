@@ -10,6 +10,9 @@ export default async function StudentLayout({ children }: { children: React.Reac
   if (!user) {
     redirect('/login?next=/student/dashboard')
   }
+  if (user.emailVerified === false && !user.roles.includes('admin')) {
+    redirect('/verify-email')
+  }
   refreshSubscriptionExpiries()
   const store = getStore()
   const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])

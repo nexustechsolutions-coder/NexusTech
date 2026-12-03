@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isEmailVerifiedOrAdmin } from '@/lib/server/auth'
 import { createCourseQuestion, createQuestionReply, getAuthenticatedUser } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 
@@ -28,6 +29,12 @@ const resolveSchema = z.object({
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!isEmailVerifiedOrAdmin(user)) {
+    return NextResponse.json(
+      { error: 'Please verify your email address before posting questions.', code: 'EMAIL_NOT_VERIFIED' },
+      { status: 403 },
+    )
+  }
 
   try {
     const raw = await req.json()

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClassroomAccessToken, provisionClassroomRoom } from '@/lib/integrations/daily'
-import { hasAnyRole } from '@/lib/server/auth'
+import { hasAnyRole, isEmailVerifiedOrAdmin } from '@/lib/server/auth'
 import {
   createLiveClass,
   getAuthenticatedUser,
@@ -35,6 +35,12 @@ const joinSchema = z.object({
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!isEmailVerifiedOrAdmin(user)) {
+    return NextResponse.json(
+      { error: 'Please verify your email address before joining or managing live classes.', code: 'EMAIL_NOT_VERIFIED' },
+      { status: 403 },
+    )
+  }
 
   try {
     const raw = await req.json()

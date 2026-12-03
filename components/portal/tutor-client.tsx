@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   FileText,
   Handshake,
+  Loader2,
   Lock,
   LogIn,
   Megaphone,
@@ -20,9 +21,11 @@ import {
   Trash2,
   Video,
 } from 'lucide-react'
+import { ref, uploadBytes } from 'firebase/storage'
 import { AccountRoleConflictError, useFirebase } from '@/components/firebase/firebase-provider'
 import { LiveClassroomModal, SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
+import { storage } from '@/lib/firebase/client'
 import { formatDateShort, formatDateTime, formatKes, formatKesMinor } from '@/lib/format'
 
 import type {
@@ -111,6 +114,40 @@ const SUBJECTS_LIST = [
 ]
 const LEVELS_LIST: EducationLevel[] = ['Primary', 'Junior School', 'Senior School', 'University', 'Professional']
 
+const ALLOWED_DOC_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.doc', '.docx'])
+const ALLOWED_DOC_MIMES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+])
+const MAX_DOC_BYTES = 15_000_000
+
+interface QueuedVerificationDoc {
+  id: string
+  kind: TutorApplication['documents'][number]['kind']
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  file?: File
+}
+
+function validatePhoneFrontend(phone: string): boolean {
+  const trimmed = phone.trim()
+  if (!/^[+0-9()\-\s]{7,24}$/.test(trimmed)) return false
+  const digits = trimmed.replace(/\D/g, '')
+  return digits.length >= 9 && digits.length <= 15
+}
+
+function validateIdNumberFrontend(idNum: string): boolean {
+  const trimmed = idNum.trim()
+  if (!/^[A-Za-z0-9\-/ ]{5,24}$/.test(trimmed)) return false
+  const alnum = trimmed.replace(/[^A-Za-z0-9]/g, '')
+  return alnum.length >= 5 && alnum.length <= 20
+}
+
 export function TutorApplicationClient({
   application: initialApp,
   docTokens,
@@ -129,6 +166,7 @@ export function TutorApplicationClient({
   const router = useRouter()
   const { authReady, firebaseUser, signInWithGoogle, syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [app, setApp] = useState(initialApp)
+  const [docTokensState, setDocTokensState] = useState<Record<string, string>>(docTokens)
   const [editingSubmitted, setEditingSubmitted] = useState(false)
   const [fullLegalName, setFullLegalName] = useState(initialApp?.fullLegalName || defaultFullName)
   const [email, setEmail] = useState(initialApp?.email || defaultEmail)
@@ -140,7 +178,7 @@ export function TutorApplicationClient({
   )
   const [teachesMinors, setTeachesMinors] = useState(Boolean(initialApp?.teachesMinors))
   const [tscNumber, setTscNumber] = useState(initialApp?.tscNumber || '')
-  const [experienceYears, setExperienceYears] = useState(initialApp?.experienceYears || 2)
+  const [experienceYears, setExperienceYears] = useState(initialApp?.experienceYears ?? 2)
   const [qualificationsSummary, setQualificationsSummary] = useState(initialApp?.qualificationsSummary || '')
   const [referencesSummary, setReferencesSummary] = useState(initialApp?.referencesSummary || '')
   const [subjects, setSubjects] = useState<string[]>(initialApp?.subjects.length ? initialApp.subjects : ['Mathematics'])
@@ -149,15 +187,21 @@ export function TutorApplicationClient({
   )
   const [docKind, setDocKind] = useState<TutorApplication['documents'][number]['kind']>('national_id')
   const [docFileName, setDocFileName] = useState('')
-  const [queuedDocs, setQueuedDocs] = useState<
-    { kind: TutorApplication['documents'][number]['kind']; fileName: string; mimeType: string; sizeBytes: number }[]
-  >([])
+  const [queuedDocs, setQueuedDocs] = useState<QueuedVerificationDoc[]>([])
   const [viewingDoc, setViewingDoc] = useState<{ token: string; title: string } | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
+  const [syncWarning, setSyncWarning] = useState('')
   const [busy, setBusy] = useState(false)
+  const [retryingSync, setRetryingSync] = useState(false)
   const [checkingStatus, setCheckingStatus] = useState(false)
   const [linkingGoogle, setLinkingGoogle] = useState(false)
+  const submitLockRef = useRef(false)
+
+  useEffect(() => {
+    setDocTokensState((prev) => ({ ...prev, ...docTokens }))
+  }, [docTokens])
 
   useEffect(() => {
     if (!initialApp) return
@@ -235,27 +279,82 @@ export function TutorApplicationClient({
 
   function toggleSubject(sub: string) {
     setSubjects((prev) => (prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]))
+    setFieldErrors((prev) => {
+      const next = { ...prev }
+      delete next.subjects
+      return next
+    })
   }
   function toggleLevel(lv: EducationLevel) {
     setLevels((prev) => (prev.includes(lv) ? prev.filter((l) => l !== lv) : [...prev, lv]))
+    setFieldErrors((prev) => {
+      const next = { ...prev }
+      delete next.levels
+      return next
+    })
+  }
+
+  function clearFieldError(field: string) {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
   }
 
   function handleFileSelection(files: FileList | null) {
     if (!files || files.length === 0) return
-    const nextDocs = Array.from(files).map((file) => ({
-      kind: docKind,
-      fileName: file.name,
-      mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
-      sizeBytes: Math.max(1024, Math.min(15_000_000, file.size || 245000)),
-    }))
-    setQueuedDocs((prev) => [...prev, ...nextDocs])
+    setErr('')
+    clearFieldError('documents')
+    const accepted: QueuedVerificationDoc[] = []
+    for (const file of Array.from(files)) {
+      const dotIdx = file.name.lastIndexOf('.')
+      const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : ''
+      const mime = (file.type || '').toLowerCase()
+      if (!ALLOWED_DOC_EXTS.has(ext) && !ALLOWED_DOC_MIMES.has(mime)) {
+        setErr(`"${file.name}" is not a supported file type. Upload PDF, JPG, PNG, WEBP, DOC, or DOCX files only.`)
+        continue
+      }
+      if (file.size <= 0 || file.size > MAX_DOC_BYTES) {
+        setErr(`"${file.name}" must be under 15 MB.`)
+        continue
+      }
+      const resolvedMime =
+        mime && ALLOWED_DOC_MIMES.has(mime)
+          ? mime
+          : ext === '.pdf'
+            ? 'application/pdf'
+            : ext === '.png'
+              ? 'image/png'
+              : ext === '.webp'
+                ? 'image/webp'
+                : ext === '.doc'
+                  ? 'application/msword'
+                  : ext === '.docx'
+                    ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                    : 'image/jpeg'
+      accepted.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: docKind,
+        fileName: file.name,
+        mimeType: resolvedMime,
+        sizeBytes: file.size,
+        file,
+      })
+    }
+    if (accepted.length > 0) {
+      setQueuedDocs((prev) => [...prev, ...accepted])
+    }
   }
 
   function queueDocument() {
     if (!docFileName.trim()) return
+    clearFieldError('documents')
     setQueuedDocs((prev) => [
       ...prev,
       {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         kind: docKind,
         fileName: docFileName.trim(),
         mimeType: docFileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
@@ -265,14 +364,171 @@ export function TutorApplicationClient({
     setDocFileName('')
   }
 
+  function removeQueuedDoc(docId: string) {
+    setQueuedDocs((prev) => prev.filter((d) => d.id !== docId))
+  }
+
+  function validateForm(submitNow: boolean): Record<string, string> {
+    const errors: Record<string, string> = {}
+    const expNum = Number(experienceYears)
+
+    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      errors.email = 'Please enter a valid email address.'
+    }
+    if (phone.trim() && !validatePhoneFrontend(phone)) {
+      errors.phone = 'Enter a valid phone number (9 to 15 digits, e.g. +254712345678).'
+    }
+    if (idNumber.trim() && !validateIdNumberFrontend(idNumber)) {
+      errors.idNumber = 'Enter a valid National ID or Passport number (5 to 20 letters/digits).'
+    }
+    if (tscNumber.trim() && !/^[A-Za-z0-9\-/]{3,24}$/.test(tscNumber.trim())) {
+      errors.tscNumber = 'TSC / licence number must be 3 to 24 letters, digits, or hyphens.'
+    }
+    if (!Number.isInteger(expNum) || expNum < 0 || expNum > 60) {
+      errors.experienceYears = 'Enter a whole number of years between 0 and 60.'
+    }
+
+    if (submitNow) {
+      if (fullLegalName.trim().length < 2) {
+        errors.fullLegalName = 'Full legal name is required.'
+      }
+      if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        errors.email = 'A valid email address is required.'
+      }
+      if (!validatePhoneFrontend(phone)) {
+        errors.phone = 'A valid phone number (9 to 15 digits) is required.'
+      }
+      if (!validateIdNumberFrontend(idNumber)) {
+        errors.idNumber = 'A valid National ID or Passport number is required.'
+      }
+      if (residentialAddress.trim().length < 5) {
+        errors.residentialAddress = 'Please enter your complete residential address.'
+      }
+      if (qualificationsSummary.trim().length < 5) {
+        errors.qualificationsSummary = 'Please describe your academic qualifications and institutions.'
+      }
+      if (referencesSummary.trim().length < 5) {
+        errors.referencesSummary = 'Please list at least one professional referee.'
+      }
+      if (subjects.length === 0) {
+        errors.subjects = 'Select at least one teaching subject.'
+      }
+      if (levels.length === 0) {
+        errors.levels = 'Select at least one education level.'
+      }
+      const totalDocs = (app?.documents.length || 0) + queuedDocs.length + (docFileName.trim() ? 1 : 0)
+      if (totalDocs === 0) {
+        errors.documents = 'Please upload at least one identity or qualification document.'
+      }
+    }
+    return errors
+  }
+
+  async function uploadPrivateDocFile(
+    item: QueuedVerificationDoc,
+  ): Promise<{
+    kind: TutorApplication['documents'][number]['kind']
+    fileName: string
+    mimeType: string
+    sizeBytes: number
+    storagePath?: string
+  }> {
+    if (!item.file) {
+      return {
+        kind: item.kind,
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        sizeBytes: item.sizeBytes,
+      }
+    }
+
+    // Upload binary privately to Firebase Storage when authenticated & verified
+    if (firebaseUser && firebaseUser.emailVerified) {
+      try {
+        const cleanUid = firebaseUser.uid.replace(/[^a-zA-Z0-9_-]/g, '-')
+        const cleanAppId = (app?.id || 'pending').replace(/[^a-zA-Z0-9_-]/g, '-')
+        const cleanFileName = item.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100) || 'document'
+        const storagePath = `tutor-verification/${cleanUid}/${cleanAppId}/${Date.now()}-${item.kind}-${cleanFileName}`
+        await uploadBytes(ref(storage, storagePath), item.file, {
+          contentType: item.mimeType,
+          customMetadata: {
+            kind: item.kind,
+            uploadedBy: firebaseUser.uid,
+          },
+        })
+        return {
+          kind: item.kind,
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+          storagePath,
+        }
+      } catch (storageErr) {
+        console.warn('[Verification] Firebase Storage upload fallback to private endpoint:', storageErr)
+      }
+    }
+
+    const formData = new FormData()
+    formData.append('kind', item.kind)
+    formData.append('file', item.file)
+    const uploadRes = await fetch('/api/files/tutor-doc', {
+      method: 'POST',
+      body: formData,
+    })
+    const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
+      storagePath?: string
+      fileName?: string
+      mimeType?: string
+      sizeBytes?: number
+      error?: string
+    }
+    if (!uploadRes.ok || !uploadJson.storagePath) {
+      throw new Error(uploadJson.error || `Failed to upload "${item.fileName}".`)
+    }
+    return {
+      kind: item.kind,
+      fileName: uploadJson.fileName || item.fileName,
+      mimeType: uploadJson.mimeType || item.mimeType,
+      sizeBytes: uploadJson.sizeBytes || item.sizeBytes,
+      storagePath: uploadJson.storagePath,
+    }
+  }
+
+  async function retryCloudSync() {
+    setRetryingSync(true)
+    setSyncWarning('')
+    try {
+      await syncNowToFirestore()
+      setMsg('Application synced to cloud storage.')
+    } catch {
+      setSyncWarning('Your application is saved on the server, but cloud sync could not complete right now. Click Retry Cloud Sync when your connection stabilizes.')
+    } finally {
+      setRetryingSync(false)
+    }
+  }
+
   async function submitApplication(submitNow: boolean) {
+    if (submitLockRef.current || busy) return
     setErr('')
     setMsg('')
+    setSyncWarning('')
+
+    const errors = validateForm(submitNow)
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) {
+      const firstError = Object.values(errors)[0]
+      setErr(firstError || 'Please correct the highlighted fields before continuing.')
+      return
+    }
+
+    submitLockRef.current = true
     setBusy(true)
-    const pendingDocs = docFileName.trim()
+
+    const rawDocs: QueuedVerificationDoc[] = docFileName.trim()
       ? [
           ...queuedDocs,
           {
+            id: `${Date.now()}-manual`,
             kind: docKind,
             fileName: docFileName.trim(),
             mimeType: docFileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
@@ -280,26 +536,38 @@ export function TutorApplicationClient({
           },
         ]
       : queuedDocs
+
     try {
+      const uploadedDocs: {
+        kind: TutorApplication['documents'][number]['kind']
+        fileName: string
+        mimeType: string
+        sizeBytes: number
+        storagePath?: string
+      }[] = []
+      for (const item of rawDocs) {
+        uploadedDocs.push(await uploadPrivateDocFile(item))
+      }
+
       const res = await fetch('/api/tutor/application', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          fullLegalName,
-          email,
-          phone,
-          residentialAddress,
-          idNumber,
+          fullLegalName: fullLegalName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          residentialAddress: residentialAddress.trim(),
+          idNumber: idNumber.trim(),
           teachingType,
           teachesMinors,
-          tscNumber: tscNumber || undefined,
+          tscNumber: tscNumber.trim() || undefined,
           experienceYears: Number.isFinite(Number(experienceYears)) ? Number(experienceYears) : 0,
-          qualificationsSummary,
-          referencesSummary,
+          qualificationsSummary: qualificationsSummary.trim(),
+          referencesSummary: referencesSummary.trim(),
           subjects,
           levels,
           submitNow,
-          newDocuments: pendingDocs,
+          newDocuments: uploadedDocs,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -308,23 +576,36 @@ export function TutorApplicationClient({
         return
       }
       setApp(data.application)
+      if (data.docTokens && typeof data.docTokens === 'object') {
+        setDocTokensState((prev) => ({ ...prev, ...data.docTokens }))
+      }
       setQueuedDocs([])
       setDocFileName('')
+      setFieldErrors({})
       setEditingSubmitted(false)
       setMsg(
         submitNow
-          ? 'Application submitted! Your verification details are now in the Administrator Review stage.'
-          : 'Draft saved.',
+          ? 'Application submitted! Status is now Pending Review while administrators verify your credentials.'
+          : 'Draft saved successfully.',
       )
       if (submitNow && typeof window !== 'undefined') {
         window.scrollTo({ top: 0, behavior: 'smooth' })
       }
-      await syncNowToFirestore().catch(() => {})
+      try {
+        await syncNowToFirestore()
+      } catch {
+        setSyncWarning('Application saved, but cloud synchronization could not finish right now. You can retry sync below.')
+      }
       router.refresh()
-    } catch {
-      setErr('Unable to save your application right now. Please try again.')
+    } catch (submitErr) {
+      setErr(
+        submitErr instanceof Error
+          ? submitErr.message
+          : 'Unable to save your application right now. Please try again.',
+      )
     } finally {
       setBusy(false)
+      submitLockRef.current = false
     }
   }
 
@@ -334,6 +615,15 @@ export function TutorApplicationClient({
   const isPendingReview = !isApproved && (status === 'submitted' || status === 'under_review')
   const isInfoRequired = !isApproved && status === 'info_required'
   const showForm = !isApproved && (status === 'draft' || isInfoRequired || (isRejected && editingSubmitted))
+
+  const statusLabel =
+    status === 'submitted'
+      ? 'Pending Review'
+      : status === 'under_review'
+        ? 'Under Administrator Review'
+        : status === 'info_required'
+          ? 'Additional Info Required'
+          : status.replace('_', ' ')
 
   const currentStep = isApproved ? 4 : isPendingReview ? 3 : 2
   const steps = [
@@ -400,7 +690,7 @@ export function TutorApplicationClient({
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs text-muted-foreground">Verification Status</p>
-              <p className="text-lg font-bold capitalize">{app.status.replace('_', ' ')}</p>
+              <p className="text-lg font-bold capitalize">{statusLabel}</p>
             </div>
             <div className="flex flex-wrap gap-4 text-xs">
               <span className={app.identityVerified ? 'font-semibold text-success' : 'text-muted-foreground'}>
@@ -450,10 +740,10 @@ export function TutorApplicationClient({
               <h2 className="text-lg font-bold">
                 {status === 'under_review'
                   ? 'Under Administrator Review'
-                  : 'Application Submitted — Awaiting Administrator Review'}
+                  : 'Pending Review — Application Submitted'}
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Your verification form has been submitted and locked to prevent duplicate entries. An administrator is reviewing your identity, qualifications, and safeguarding details and will approve your Tutor Portal access once verified.
+                Your verification form has been submitted and locked to prevent duplicate submissions. An administrator is reviewing your identity, qualifications, and safeguarding details and will unlock your Tutor Portal once verified.
               </p>
             </div>
           </div>
@@ -534,15 +824,26 @@ export function TutorApplicationClient({
       )}
 
       {err && (
-        <div role="alert" className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
-          <AlertCircle className="size-4 shrink-0" />
-          {err}
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <span>{err}</span>
         </div>
       )}
       {msg && (
-        <div role="status" className="flex items-center gap-2 rounded-xl border border-success/30 bg-success/10 p-4 text-sm text-success">
-          <CheckCircle2 className="size-4 shrink-0" />
-          {msg}
+        <div role="status" className="flex items-start gap-2 rounded-xl border border-success/30 bg-success/10 p-4 text-sm text-success">
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
+          <span>{msg}</span>
+        </div>
+      )}
+      {syncWarning && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="size-4 shrink-0" />
+            <span>{syncWarning}</span>
+          </div>
+          <Button type="button" variant="outline" size="sm" disabled={retryingSync} onClick={retryCloudSync}>
+            {retryingSync ? 'Syncing...' : 'Retry Cloud Sync'}
+          </Button>
         </div>
       )}
 
@@ -550,24 +851,81 @@ export function TutorApplicationClient({
         <div className="flex flex-col gap-5 rounded-2xl border bg-card p-6">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium">Full legal name</label>
-              <input value={fullLegalName} onChange={(e) => setFullLegalName(e.target.value)} className="h-10 rounded-lg border border-input bg-background px-3 text-sm" />
+              <label className="text-sm font-medium">
+                Full legal name <span className="text-destructive">*</span>
+              </label>
+              <input
+                value={fullLegalName}
+                onChange={(e) => {
+                  setFullLegalName(e.target.value)
+                  clearFieldError('fullLegalName')
+                }}
+                className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              {fieldErrors.fullLegalName && <p className="text-xs text-destructive">{fieldErrors.fullLegalName}</p>}
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium">Email</label>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="h-10 rounded-lg border border-input bg-background px-3 text-sm" />
+              <label className="text-sm font-medium">
+                Email <span className="text-destructive">*</span>
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  clearFieldError('email')
+                }}
+                className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              {fieldErrors.email && <p className="text-xs text-destructive">{fieldErrors.email}</p>}
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium">Phone number</label>
-              <input value={phone} onChange={(e) => setPhone(e.target.value)} className="h-10 rounded-lg border border-input bg-background px-3 text-sm" />
+              <label className="text-sm font-medium">
+                Phone number <span className="text-destructive">*</span>
+              </label>
+              <input
+                type="tel"
+                placeholder="+254712345678"
+                value={phone}
+                onChange={(e) => {
+                  setPhone(e.target.value)
+                  clearFieldError('phone')
+                }}
+                className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              {fieldErrors.phone && <p className="text-xs text-destructive">{fieldErrors.phone}</p>}
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium">National ID / Passport number</label>
-              <input value={idNumber} onChange={(e) => setIdNumber(e.target.value)} className="h-10 rounded-lg border border-input bg-background px-3 text-sm" />
+              <label className="text-sm font-medium">
+                National ID / Passport number <span className="text-destructive">*</span>
+              </label>
+              <input
+                value={idNumber}
+                onChange={(e) => {
+                  setIdNumber(e.target.value)
+                  clearFieldError('idNumber')
+                }}
+                placeholder="e.g. 32456789 or AK123456"
+                className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              {fieldErrors.idNumber && <p className="text-xs text-destructive">{fieldErrors.idNumber}</p>}
             </div>
             <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <label className="text-sm font-medium">Residential address</label>
-              <input value={residentialAddress} onChange={(e) => setResidentialAddress(e.target.value)} className="h-10 rounded-lg border border-input bg-background px-3 text-sm" />
+              <label className="text-sm font-medium">
+                Residential address <span className="text-destructive">*</span>
+              </label>
+              <input
+                value={residentialAddress}
+                onChange={(e) => {
+                  setResidentialAddress(e.target.value)
+                  clearFieldError('residentialAddress')
+                }}
+                placeholder="City, estate/street, county"
+                className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              {fieldErrors.residentialAddress && (
+                <p className="text-xs text-destructive">{fieldErrors.residentialAddress}</p>
+              )}
             </div>
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium">Teaching category</label>
@@ -577,7 +935,9 @@ export function TutorApplicationClient({
                 className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
               >
                 {['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages'].map((t) => (
-                  <option key={t} value={t}>{t}</option>
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
                 ))}
               </select>
             </div>
@@ -586,34 +946,85 @@ export function TutorApplicationClient({
               <input
                 type="number"
                 min={0}
+                max={60}
                 value={experienceYears}
-                onChange={(e) => setExperienceYears(Number(e.target.value))}
+                onChange={(e) => {
+                  setExperienceYears(Number(e.target.value))
+                  clearFieldError('experienceYears')
+                }}
                 className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
               />
+              {fieldErrors.experienceYears && (
+                <p className="text-xs text-destructive">{fieldErrors.experienceYears}</p>
+              )}
             </div>
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium">TSC Number (if applicable)</label>
-              <input value={tscNumber} onChange={(e) => setTscNumber(e.target.value)} placeholder="Optional" className="h-10 rounded-lg border border-input bg-background px-3 text-sm" />
+              <input
+                value={tscNumber}
+                onChange={(e) => {
+                  setTscNumber(e.target.value)
+                  clearFieldError('tscNumber')
+                }}
+                placeholder="Optional"
+                className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+              />
+              {fieldErrors.tscNumber && <p className="text-xs text-destructive">{fieldErrors.tscNumber}</p>}
             </div>
             <label className="flex items-center gap-2 self-end pb-2 text-sm">
-              <input type="checkbox" checked={teachesMinors} onChange={(e) => setTeachesMinors(e.target.checked)} className="size-4 accent-[var(--brand-royal)]" />
+              <input
+                type="checkbox"
+                checked={teachesMinors}
+                onChange={(e) => setTeachesMinors(e.target.checked)}
+                className="size-4 accent-[var(--brand-royal)]"
+              />
               I plan to teach learners under 18 (Safeguarding check required)
             </label>
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-medium">Academic qualifications & institutions</label>
-            <textarea rows={3} value={qualificationsSummary} onChange={(e) => setQualificationsSummary(e.target.value)} className="rounded-lg border border-input bg-background p-3 text-sm" />
+            <label className="text-sm font-medium">
+              Academic qualifications & institutions <span className="text-destructive">*</span>
+            </label>
+            <textarea
+              rows={3}
+              value={qualificationsSummary}
+              onChange={(e) => {
+                setQualificationsSummary(e.target.value)
+                clearFieldError('qualificationsSummary')
+              }}
+              placeholder="e.g. B.Ed Mathematics & Physics, University of Nairobi (2018)"
+              className="rounded-lg border border-input bg-background p-3 text-sm"
+            />
+            {fieldErrors.qualificationsSummary && (
+              <p className="text-xs text-destructive">{fieldErrors.qualificationsSummary}</p>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-medium">Professional referees</label>
-            <textarea rows={2} value={referencesSummary} onChange={(e) => setReferencesSummary(e.target.value)} className="rounded-lg border border-input bg-background p-3 text-sm" />
+            <label className="text-sm font-medium">
+              Professional referees <span className="text-destructive">*</span>
+            </label>
+            <textarea
+              rows={2}
+              value={referencesSummary}
+              onChange={(e) => {
+                setReferencesSummary(e.target.value)
+                clearFieldError('referencesSummary')
+              }}
+              placeholder="Name, institution, role, and contact phone/email"
+              className="rounded-lg border border-input bg-background p-3 text-sm"
+            />
+            {fieldErrors.referencesSummary && (
+              <p className="text-xs text-destructive">{fieldErrors.referencesSummary}</p>
+            )}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <p className="mb-2 text-sm font-medium">Subjects</p>
+              <p className="mb-2 text-sm font-medium">
+                Subjects <span className="text-destructive">*</span>
+              </p>
               <div className="flex flex-wrap gap-2">
                 {SUBJECTS_LIST.map((s) => (
                   <label key={s} className="flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs">
@@ -622,9 +1033,12 @@ export function TutorApplicationClient({
                   </label>
                 ))}
               </div>
+              {fieldErrors.subjects && <p className="mt-1 text-xs text-destructive">{fieldErrors.subjects}</p>}
             </div>
             <div>
-              <p className="mb-2 text-sm font-medium">Education Levels</p>
+              <p className="mb-2 text-sm font-medium">
+                Education Levels <span className="text-destructive">*</span>
+              </p>
               <div className="flex flex-wrap gap-2">
                 {LEVELS_LIST.map((l) => (
                   <label key={l} className="flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs">
@@ -633,13 +1047,16 @@ export function TutorApplicationClient({
                   </label>
                 ))}
               </div>
+              {fieldErrors.levels && <p className="mt-1 text-xs text-destructive">{fieldErrors.levels}</p>}
             </div>
           </div>
 
           <div className="rounded-xl border bg-muted/30 p-4">
-            <p className="text-sm font-semibold">Private Verification Documents (Never publicly visible)</p>
+            <p className="text-sm font-semibold">
+              Private Verification Documents (Never publicly visible) <span className="text-destructive">*</span>
+            </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Select the document type and choose a file from your device (or enter the filename).
+              Select the document type and upload a PDF, image, or Word file (max 15 MB per file).
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <select
@@ -670,28 +1087,44 @@ export function TutorApplicationClient({
               <input
                 value={docFileName}
                 onChange={(e) => setDocFileName(e.target.value)}
-                placeholder="Or enter document filename (e.g. national-id.pdf)"
+                placeholder="Or attach a file reference name (e.g. national-id.pdf)"
                 className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
               />
               <Button type="button" variant="outline" size="sm" onClick={queueDocument}>
                 Attach Filename
               </Button>
             </div>
+            {fieldErrors.documents && <p className="mt-2 text-xs text-destructive">{fieldErrors.documents}</p>}
             {queuedDocs.length > 0 && (
-              <ul className="mt-3 flex flex-col gap-1 text-xs text-brand-royal">
-                {queuedDocs.map((d, i) => (
-                  <li key={i}>Ready to attach: {d.kind.replace('_', ' ')} — {d.fileName}</li>
+              <ul className="mt-3 flex flex-col gap-1.5 text-xs">
+                {queuedDocs.map((d) => (
+                  <li key={d.id} className="flex items-center justify-between rounded-md border bg-background px-3 py-1.5 text-brand-royal">
+                    <span>
+                      Ready to upload: <strong className="capitalize">{d.kind.replace('_', ' ')}</strong> — {d.fileName} (
+                      {Math.max(1, Math.round(d.sizeBytes / 1024))} KB)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeQueuedDoc(d.id)}
+                      aria-label={`Remove ${d.fileName}`}
+                      className="text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </li>
                 ))}
               </ul>
             )}
           </div>
 
           <div className="flex flex-wrap gap-3">
-            <Button type="button" variant="outline" disabled={busy} onClick={() => submitApplication(false)}>
+            <Button type="button" variant="outline" disabled={busy} className="gap-2" onClick={() => submitApplication(false)}>
+              {busy && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
               Save Draft
             </Button>
-            <Button type="button" disabled={busy} onClick={() => submitApplication(true)}>
-              {busy ? 'Submitting...' : 'Submit for Verification'}
+            <Button type="button" disabled={busy} className="gap-2" onClick={() => submitApplication(true)}>
+              {busy && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+              {busy ? 'Uploading & Submitting...' : 'Submit Application'}
             </Button>
             {editingSubmitted && (
               <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditingSubmitted(false)}>
@@ -706,19 +1139,19 @@ export function TutorApplicationClient({
         <div className="rounded-xl border bg-card p-5">
           <h2 className="font-semibold">Uploaded Confidential Documents</h2>
           <ul className="mt-3 flex flex-col gap-2">
-            {app.documents.map((doc) => (
-              <li key={doc.id} className="flex items-center justify-between rounded-lg border p-3 text-sm">
+            {app.documents.map((docItem) => (
+              <li key={docItem.id} className="flex items-center justify-between rounded-lg border p-3 text-sm">
                 <div className="flex items-center gap-2">
                   <Lock className="size-4 text-muted-foreground" />
-                  <span className="capitalize">{doc.kind.replace('_', ' ')}</span>
-                  <span className="font-mono text-xs text-muted-foreground">{doc.fileName}</span>
+                  <span className="capitalize">{docItem.kind.replace('_', ' ')}</span>
+                  <span className="font-mono text-xs text-muted-foreground">{docItem.fileName}</span>
                 </div>
-                {docTokens[doc.id] && (
+                {docTokensState[docItem.id] && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => setViewingDoc({ token: docTokens[doc.id], title: doc.fileName })}
+                    onClick={() => setViewingDoc({ token: docTokensState[docItem.id], title: docItem.fileName })}
                   >
                     View Private File
                   </Button>

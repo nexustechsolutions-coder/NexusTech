@@ -35,6 +35,7 @@ export async function POST(req: NextRequest) {
       fullName: user.fullName,
       phone: user.phone,
       roles: user.roles,
+      emailVerified: user.emailVerified,
       intendedRole: 'tutor',
       teachingType: parsed.data.teachingType || 'Academic School',
       primarySubject: parsed.data.primarySubject,

@@ -27,6 +27,15 @@ const BodySchema = z
       .enum(['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages'])
       .optional(),
     primarySubject: z.string().max(80).optional(),
+    educationLevel: z
+      .enum(['Primary', 'Junior School', 'Senior School', 'University', 'Professional'])
+      .optional(),
+    isMinor: z.boolean().optional(),
+    guardianName: z.string().max(120).optional(),
+    guardianRelationship: z.string().max(60).optional(),
+    guardianPhone: z.string().max(30).optional(),
+    guardianEmail: z.string().email().optional().or(z.literal('')),
+    guardianConsent: z.boolean().optional(),
   })
   .optional()
 
@@ -38,21 +47,39 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing Firebase ID token.' }, { status: 401 })
     }
 
-    const decoded = await verifyFirebaseIdToken(idToken)
-    let intendedRole: 'student' | 'tutor' | undefined
-    let fullNameHint: string | undefined
-    let phoneHint: string | undefined
-    let teachingTypeHint: TutorApplication['teachingType'] | undefined
-    let primarySubjectHint: string | undefined
+    const decoded = await verifyFirebaseIdToken(idToken, { allowUnverified: true })
+    let bodyHints: {
+      intendedRole?: 'student' | 'tutor'
+      fullName?: string
+      phone?: string
+      teachingType?: TutorApplication['teachingType']
+      primarySubject?: string
+      educationLevel?: 'Primary' | 'Junior School' | 'Senior School' | 'University' | 'Professional'
+      isMinor?: boolean
+      guardianName?: string
+      guardianRelationship?: string
+      guardianPhone?: string
+      guardianEmail?: string
+      guardianConsent?: boolean
+    } = {}
     try {
       const json = await req.json()
       const parsed = BodySchema.safeParse(json)
       if (parsed.success && parsed.data) {
-        intendedRole = parsed.data.intendedRole
-        if (parsed.data.fullName?.trim()) fullNameHint = parsed.data.fullName.trim()
-        if (parsed.data.phone?.trim()) phoneHint = parsed.data.phone.trim()
-        if (parsed.data.teachingType) teachingTypeHint = parsed.data.teachingType
-        if (parsed.data.primarySubject?.trim()) primarySubjectHint = parsed.data.primarySubject.trim()
+        bodyHints = {
+          intendedRole: parsed.data.intendedRole,
+          fullName: parsed.data.fullName?.trim() || undefined,
+          phone: parsed.data.phone?.trim() || undefined,
+          teachingType: parsed.data.teachingType,
+          primarySubject: parsed.data.primarySubject?.trim() || undefined,
+          educationLevel: parsed.data.educationLevel,
+          isMinor: parsed.data.isMinor,
+          guardianName: parsed.data.guardianName?.trim() || undefined,
+          guardianRelationship: parsed.data.guardianRelationship?.trim() || undefined,
+          guardianPhone: parsed.data.guardianPhone?.trim() || undefined,
+          guardianEmail: parsed.data.guardianEmail?.trim() || undefined,
+          guardianConsent: parsed.data.guardianConsent,
+        }
       }
     } catch {
       // Optional body
@@ -75,23 +102,30 @@ export async function POST(req: NextRequest) {
             existingStore.tutorApplications.some((a) => a.userId === existingUser.id) ||
             existingStore.tutorProfiles.some((t) => t.userId === existingUser.id)),
       )
-      if (intendedRole === 'tutor' && !existingHasTutor) {
+      if (bodyHints.intendedRole === 'tutor' && !existingHasTutor) {
         linkFromUserId = undefined
       }
     }
 
-    if (!intendedRole && existingSession?.intendedRole === 'tutor') {
-      intendedRole = 'tutor'
-    }
+    const intendedRole =
+      bodyHints.intendedRole || (existingSession?.intendedRole === 'tutor' ? 'tutor' : undefined)
 
     const user = upsertFirebaseUser({
       uid: decoded.uid,
       email: decoded.email,
-      fullName: fullNameHint || decoded.name,
-      phone: phoneHint,
+      fullName: bodyHints.fullName || decoded.name,
+      phone: bodyHints.phone,
+      emailVerified: decoded.emailVerified,
       intendedRole,
-      teachingType: teachingTypeHint,
-      primarySubject: primarySubjectHint,
+      teachingType: bodyHints.teachingType,
+      primarySubject: bodyHints.primarySubject,
+      educationLevel: bodyHints.educationLevel,
+      isMinor: bodyHints.isMinor,
+      guardianName: bodyHints.guardianName,
+      guardianRelationship: bodyHints.guardianRelationship,
+      guardianPhone: bodyHints.guardianPhone,
+      guardianEmail: bodyHints.guardianEmail,
+      guardianConsent: bodyHints.guardianConsent,
       linkFromUserId,
     })
 
@@ -104,6 +138,7 @@ export async function POST(req: NextRequest) {
       fullName: user.fullName,
       phone: user.phone || tutorApp?.phone,
       roles: user.roles,
+      emailVerified: user.emailVerified,
       ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
         ? {
             intendedRole: 'tutor' as const,

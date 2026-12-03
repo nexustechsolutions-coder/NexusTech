@@ -11,6 +11,9 @@ export default async function TutorLayout({ children }: { children: React.ReactN
   if (!user) {
     redirect('/login?next=/tutor/application')
   }
+  if (user.emailVerified === false && !user.roles.includes('admin')) {
+    redirect('/verify-email')
+  }
 
   const store = getStore()
   const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])

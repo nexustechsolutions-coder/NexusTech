@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isEmailVerifiedOrAdmin } from '@/lib/server/auth'
 import { getAuthenticatedUser, pushNotification } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 import type { AppRole } from '@/lib/types'
@@ -23,6 +24,12 @@ const schema = z.discriminatedUnion('action', [
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!isEmailVerifiedOrAdmin(user)) {
+    return NextResponse.json(
+      { error: 'Please verify your email address before sending messages.', code: 'EMAIL_NOT_VERIFIED' },
+      { status: 403 },
+    )
+  }
 
   const raw = await req.json()
   const parsed = schema.safeParse(raw)

@@ -63,26 +63,34 @@ service cloud.firestore {
 
     function isValidUserPublic(data) {
       return data.keys().hasAll(['uid', 'fullName', 'roles', 'activeRole', 'isSuspended', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'fullName', 'roles', 'activeRole', 'isSuspended', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'roles', 'activeRole', 'isSuspended', 'emailVerified', 'accountStatus', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         isValidString(data.fullName, 1, 120) &&
         data.roles is list && data.roles.size() >= 1 && data.roles.size() <= 3 &&
         data.roles.hasOnly(['student', 'tutor', 'admin']) &&
         data.activeRole in ['student', 'tutor', 'admin'] &&
         data.isSuspended is bool &&
+        (!('emailVerified' in data) || data.emailVerified is bool) &&
+        (!('accountStatus' in data) || data.accountStatus in ['active', 'pending_verification', 'suspended']) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidUserPrivate(data) {
       return data.keys().hasAll(['userId', 'email', 'educationLevel', 'isMinor', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['userId', 'email', 'phone', 'educationLevel', 'isMinor', 'guardian', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'email', 'phone', 'educationLevel', 'isMinor', 'guardian',
+          'intendedRole', 'teachingType', 'primarySubject', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.userId) &&
         isValidString(data.email, 3, 254) &&
         (!('phone' in data) || isValidString(data.phone, 0, 32)) &&
         isValidEducationLevel(data.educationLevel) &&
         data.isMinor is bool &&
         (!('guardian' in data) || data.guardian is map) &&
+        (!('intendedRole' in data) || data.intendedRole in ['student', 'tutor']) &&
+        (!('teachingType' in data) || data.teachingType in ['Academic School', 'University / Tertiary', 'Coding / Skills', 'Languages']) &&
+        (!('primarySubject' in data) || isValidString(data.primarySubject, 0, 120)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -572,16 +580,18 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isValidId(userId) && ((isSignedIn() && isOwner(userId)) || isAdmin());
       allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || isAdminEmail());
-      allow create: if isVerifiedUser() && isValidId(userId) && isValidUserPublic(incoming()) &&
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserPublic(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time &&
         (isAdmin() || (
           isOwner(userId) &&
           incoming().uid == request.auth.uid &&
           incoming().roles == ['student'] &&
           incoming().activeRole == 'student' &&
-          incoming().isSuspended == false
+          incoming().isSuspended == false &&
+          (!('emailVerified' in incoming()) || incoming().emailVerified == (request.auth.token.email_verified == true)) &&
+          (!('accountStatus' in incoming()) || incoming().accountStatus == (request.auth.token.email_verified == true ? 'active' : 'pending_verification'))
         ));
       allow update: if isVerifiedUser() && isValidId(userId) && isValidUserPublic(incoming()) &&
         incoming().uid == existing().uid &&
@@ -592,15 +602,17 @@ service cloud.firestore {
            incoming().roles == existing().roles &&
            incoming().activeRole == existing().activeRole &&
            incoming().isSuspended == existing().isSuspended &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']))
+           (!('emailVerified' in incoming()) || incoming().emailVerified == true) &&
+           (!('accountStatus' in incoming()) || incoming().accountStatus == (existing().isSuspended ? 'suspended' : 'active')) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'emailVerified', 'accountStatus', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(userId);
 
       // Pillar 6: Split collection for PII
       match /private/{docId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(docId) && ((isSignedIn() && isOwner(userId)) || isAdmin());
         allow list: if false;
-        allow create: if isVerifiedUser() && isValidId(userId) && docId == 'info' &&
+        allow create: if isSignedIn() && isValidId(userId) && docId == 'info' &&
           isValidUserPrivate(incoming()) &&
           incoming().userId == userId &&
           incoming().createdAt == request.time &&
@@ -612,7 +624,10 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (isOwner(userId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'educationLevel', 'isMinor', 'guardian', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'phone', 'educationLevel', 'isMinor', 'guardian',
+            'intendedRole', 'teachingType', 'primarySubject', 'updatedAt'
+          ]);
         allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
       }
     }
