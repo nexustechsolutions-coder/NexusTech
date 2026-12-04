@@ -71,6 +71,7 @@ export async function POST(req: NextRequest) {
       phone: user.phone || tutorApp?.phone,
       roles: user.roles,
       emailVerified: user.emailVerified,
+      isVerifiedTutor,
       ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
         ? {
             intendedRole: 'tutor' as const,

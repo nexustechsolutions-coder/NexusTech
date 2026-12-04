@@ -36,19 +36,22 @@ import type {
 } from '@/lib/types'
 
 export function AdminPortalSync() {
-  const pathname = usePathname()
-  const { authReady, firebaseUser, refreshFromFirestore } = useFirebase()
-  const lastSyncRef = useRef<{ path: string; at: number }>({ path: '', at: 0 })
+  const { authReady, firebaseUser, resolvedSession, refreshFromFirestore } = useFirebase()
+  const syncedUidRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!authReady || !firebaseUser?.emailVerified) return
-    const now = Date.now()
-    if (lastSyncRef.current.path === pathname && now - lastSyncRef.current.at < 8000) {
+    if (!firebaseUser) {
+      syncedUidRef.current = null
       return
     }
-    lastSyncRef.current = { path: pathname, at: now }
-    void refreshFromFirestore().catch(() => {})
-  }, [pathname, authReady, firebaseUser, refreshFromFirestore])
+    if (!authReady || !firebaseUser.emailVerified) return
+    if (syncedUidRef.current === firebaseUser.uid) return
+    syncedUidRef.current = firebaseUser.uid
+    const alreadyResolved =
+      resolvedSession?.user.firebaseUid === firebaseUser.uid ||
+      resolvedSession?.user.id === firebaseUser.uid
+    void refreshFromFirestore({ silent: alreadyResolved }).catch(() => {})
+  }, [authReady, firebaseUser, resolvedSession, refreshFromFirestore])
 
   return null
 }
@@ -70,7 +73,7 @@ export function AdminApplicationsClient({
   docTokens: Record<string, string>
 }) {
   const router = useRouter()
-  const { authReady, firebaseUser, syncNowToFirestore, refreshFromFirestore } = useFirebase()
+  const { syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [apps, setApps] = useState(initialApps)
   const [docTokens, setDocTokens] = useState<Record<string, string>>(initialDocTokens)
   const [notesById, setNotesById] = useState<Record<string, string>>({})
@@ -82,7 +85,6 @@ export function AdminApplicationsClient({
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [refreshing, setRefreshing] = useState(false)
-  const syncedOnMountRef = useRef(false)
 
   useEffect(() => {
     setApps(initialApps)
@@ -91,12 +93,6 @@ export function AdminApplicationsClient({
   useEffect(() => {
     setDocTokens((prev) => ({ ...prev, ...initialDocTokens }))
   }, [initialDocTokens])
-
-  useEffect(() => {
-    if (!authReady || !firebaseUser?.emailVerified || syncedOnMountRef.current) return
-    syncedOnMountRef.current = true
-    void refreshFromFirestore().catch(() => {})
-  }, [authReady, firebaseUser, refreshFromFirestore])
 
   const sortedApps = useMemo(
     () =>
@@ -542,24 +538,17 @@ export function AdminCoursesClient({
   tutorMeta?: Record<string, AdminCourseTutorSummary>
 }) {
   const router = useRouter()
-  const { authReady, firebaseUser, syncNowToFirestore, refreshFromFirestore } = useFirebase()
+  const { syncNowToFirestore, refreshFromFirestore } = useFirebase()
   const [courses, setCourses] = useState(initialCourses)
   const [notesById, setNotesById] = useState<Record<string, string>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
-  const syncedOnMountRef = useRef(false)
 
   useEffect(() => {
     setCourses(initialCourses)
   }, [initialCourses])
-
-  useEffect(() => {
-    if (!authReady || !firebaseUser?.emailVerified || syncedOnMountRef.current) return
-    syncedOnMountRef.current = true
-    void refreshFromFirestore().catch(() => {})
-  }, [authReady, firebaseUser, refreshFromFirestore])
 
   const sortedCourses = useMemo(
     () =>

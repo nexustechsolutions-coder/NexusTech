@@ -15,6 +15,7 @@ import {
   VideoOff,
   X,
 } from 'lucide-react'
+import { useFirebase } from '@/components/firebase/firebase-provider'
 import { Button } from '@/components/ui/button'
 import { storage } from '@/lib/firebase/client'
 
@@ -41,6 +42,7 @@ export function SignedMaterialModal({
     error?: string
   } | null>(null)
   const [blobPreviewUrl, setBlobPreviewUrl] = useState<string | null>(null)
+  const [binaryFailed, setBinaryFailed] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -50,9 +52,16 @@ export function SignedMaterialModal({
     setLoading(true)
     setPayload(null)
     setBlobPreviewUrl(null)
+    setBinaryFailed(false)
 
     fetch(`/api/files/${encodeURIComponent(signedToken)}`, { signal: controller.signal })
-      .then((r) => r.json())
+      .then(async (r) => {
+        const data = await r.json().catch(() => null)
+        if (!r.ok && !data?.error) {
+          throw new Error('Unable to load protected material.')
+        }
+        return data
+      })
       .then(async (data) => {
         if (!active) return
         setPayload(data)
@@ -135,7 +144,7 @@ export function SignedMaterialModal({
                     {payload.content}
                   </pre>
                 </div>
-              ) : rawPreviewUrl && mime.startsWith('image/') ? (
+              ) : !binaryFailed && rawPreviewUrl && mime.startsWith('image/') ? (
                 <div
                   className="overflow-hidden rounded-xl border bg-muted/20 p-3"
                   onContextMenu={(e) => e.preventDefault()}
@@ -145,10 +154,11 @@ export function SignedMaterialModal({
                     src={rawPreviewUrl}
                     alt={payload?.fileName || title}
                     draggable={false}
+                    onError={() => setBinaryFailed(true)}
                     className="mx-auto max-h-[55vh] rounded-lg object-contain"
                   />
                 </div>
-              ) : rawPreviewUrl && mime === 'application/pdf' ? (
+              ) : !binaryFailed && rawPreviewUrl && mime === 'application/pdf' ? (
                 <div
                   className="overflow-hidden rounded-xl border bg-muted/20"
                   onContextMenu={(e) => e.preventDefault()}
@@ -189,6 +199,7 @@ export function LiveClassroomModal({
   courseTitle: string
   onClose: () => void
 }) {
+  const { scheduleSyncToFirestore } = useFirebase()
   const [joining, setJoining] = useState(true)
   const [error, setError] = useState('')
   const [session, setSession] = useState<{
@@ -224,6 +235,7 @@ export function LiveClassroomModal({
           roomName: d.liveClass.roomName,
           domainConfigured: d.access.domainConfigured,
         })
+        scheduleSyncToFirestore()
       })
       .catch((e) => {
         if (!active || (e instanceof DOMException && e.name === 'AbortError')) return
@@ -237,7 +249,7 @@ export function LiveClassroomModal({
       active = false
       controller.abort()
     }
-  }, [classId])
+  }, [classId, scheduleSyncToFirestore])
 
   function sendChat(e: React.FormEvent) {
     e.preventDefault()

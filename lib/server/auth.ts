@@ -78,6 +78,7 @@ export type SessionPayload = {
   phone?: string
   roles?: AppRole[]
   emailVerified?: boolean
+  isVerifiedTutor?: boolean
   intendedRole?: 'student' | 'tutor'
   teachingType?: 'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages'
   primarySubject?: string
@@ -96,6 +97,7 @@ export function signSessionToken(
     phone?: string
     roles?: AppRole[]
     emailVerified?: boolean
+    isVerifiedTutor?: boolean
     intendedRole?: 'student' | 'tutor'
     teachingType?: SessionPayload['teachingType']
     primarySubject?: string
@@ -111,6 +113,7 @@ export function signSessionToken(
     ...(claims?.phone ? { phone: claims.phone } : {}),
     ...(claims?.roles && claims.roles.length > 0 ? { roles: claims.roles } : {}),
     ...(typeof claims?.emailVerified === 'boolean' ? { emailVerified: claims.emailVerified } : {}),
+    ...(claims?.isVerifiedTutor === true ? { isVerifiedTutor: true } : {}),
     ...(claims?.intendedRole ? { intendedRole: claims.intendedRole } : {}),
     ...(claims?.teachingType ? { teachingType: claims.teachingType } : {}),
     ...(claims?.primarySubject ? { primarySubject: claims.primarySubject } : {}),

@@ -294,6 +294,41 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           persistStore()
         }
       }
+      if (
+        user &&
+        payload.isVerifiedTutor &&
+        user.roles.includes('tutor') &&
+        !user.roles.includes('admin') &&
+        !store.tutorProfiles.some((t) => t.userId === user!.id || t.userId === user!.firebaseUid)
+      ) {
+        const existingApp = getTutorApplicationForUser(user.id, user.firebaseUid)
+        if (!existingApp || existingApp.status === 'approved') {
+          const baseSlug =
+            user.fullName
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '') || 'tutor'
+          store.tutorProfiles.push({
+            userId: user.id,
+            slug: `${baseSlug}-${user.id.slice(-4).replace(/[^a-zA-Z0-9_-]/g, 't')}`,
+            name: user.fullName || 'Verified Tutor',
+            title: `${payload.primarySubject || 'Subject'} Educator`,
+            verified: true,
+            suspended: false,
+            subjects: payload.primarySubject ? [payload.primarySubject] : ['Mathematics'],
+            levels: ['Senior School'],
+            bio: 'Verified educator on Nexus E-Learning.',
+            methodology: 'Structured lessons, live Q&A and rubric-guided assessments.',
+            qualifications: [],
+            experienceYears: 1,
+            rating: 5.0,
+            reviewCount: 0,
+            availability: 'Flexible',
+            joinedAt: new Date().toISOString().slice(0, 10),
+          })
+          persistStore()
+        }
+      }
       if (user && !user.isSuspended) return user
     }
   }
@@ -305,13 +340,27 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
 
   try {
     const decoded = await verifyFirebaseIdToken(fbToken, { allowUnverified: true })
-    const user = upsertFirebaseUser({
-      uid: decoded.uid,
-      email: decoded.email,
-      fullName: decoded.name,
-      emailVerified: decoded.emailVerified,
-    })
-    return user.isSuspended ? null : user
+    const store = getStore()
+    const emailLower = decoded.email.trim().toLowerCase()
+    const existing = store.users.find(
+      (u) =>
+        u.firebaseUid === decoded.uid ||
+        u.id === decoded.uid ||
+        u.email.toLowerCase() === emailLower,
+    )
+    if (existing) {
+      return existing.isSuspended ? null : existing
+    }
+    if (emailLower === 'nexustech8601@gmail.com') {
+      const admin = upsertFirebaseUser({
+        uid: decoded.uid,
+        email: decoded.email,
+        fullName: decoded.name,
+        emailVerified: true,
+      })
+      return admin.isSuspended ? null : admin
+    }
+    return null
   } catch {
     return null
   }
@@ -2599,10 +2648,14 @@ export function hydrateStoreFromFirestore(params: {
         params.user.phone = priv.phone.trim()
       }
       const sp = store.studentProfiles.find((s) => s.userId === uid)
-      if (sp) {
+      if (priv.intendedRole === 'tutor' && !isAdmin && !params.user.roles.includes('admin')) {
+        if (sp) {
+          store.studentProfiles = store.studentProfiles.filter((s) => s.userId !== uid)
+        }
+      } else if (sp) {
         if (priv.educationLevel) sp.educationLevel = priv.educationLevel
         if (typeof priv.isMinor === 'boolean') sp.isMinor = priv.isMinor
-      } else if (priv.intendedRole !== 'tutor' && !isAdmin && !params.user.roles.includes('tutor')) {
+      } else if (!isAdmin && !params.user.roles.includes('tutor')) {
         store.studentProfiles.push({
           userId: uid,
           educationLevel: priv.educationLevel || 'Senior School',
@@ -2641,9 +2694,11 @@ export function hydrateStoreFromFirestore(params: {
       }
     }
 
+    const uidSetForSync = new Set([uid, ...(params.user.firebaseUid ? [params.user.firebaseUid] : [])])
+
     if (Array.isArray(p.tutorApplications)) {
       const apps = (p.tutorApplications as Partial<TutorApplication>[]).filter(
-        (a) => isAdmin || a.userId === uid,
+        (a) => isAdmin || (a.userId ? uidSetForSync.has(a.userId) : false),
       )
       for (const rawApp of apps) {
         if (!rawApp.id || typeof rawApp.id !== 'string' || LEGACY_DEMO_ID_SET.has(rawApp.id)) continue

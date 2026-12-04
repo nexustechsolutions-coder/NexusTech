@@ -132,23 +132,50 @@ export function LoginForm({
 }: {
   nextUrl?: string
 }) {
-  const { signInWithGoogle, loginWithEmailPassword } = useFirebase()
+  const router = useRouter()
+  const {
+    authStatus,
+    resolvedSession,
+    signInWithGoogle,
+    loginWithEmailPassword,
+  } = useFirebase()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const submittingRef = useRef(false)
+  const navigatingRef = useRef(false)
 
   function navigateAfterAuth(
     role: string,
     hasTutorApplication = false,
     isVerifiedTutor = false,
   ) {
-    window.location.assign(
+    if (navigatingRef.current) return
+    navigatingRef.current = true
+    router.replace(
       resolvePostAuthDestination(role, nextUrl, hasTutorApplication, isVerifiedTutor),
     )
   }
+
+  useEffect(() => {
+    if (submittingRef.current || navigatingRef.current) return
+    if (authStatus !== 'ready' || !resolvedSession) return
+    navigatingRef.current = true
+    if (!resolvedSession.user.emailVerified && !resolvedSession.isAdminEmail) {
+      router.replace('/verify-email')
+      return
+    }
+    router.replace(
+      resolvePostAuthDestination(
+        resolvedSession.user.activeRole,
+        nextUrl,
+        resolvedSession.hasTutorApplication,
+        resolvedSession.isVerifiedTutor,
+      ),
+    )
+  }, [authStatus, resolvedSession, nextUrl, router])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -169,7 +196,8 @@ export function LoginForm({
     try {
       const result = await loginWithEmailPassword(email, password)
       if (result.needsEmailVerification) {
-        window.location.assign('/verify-email')
+        navigatingRef.current = true
+        router.replace('/verify-email')
         return
       }
       if (!result.session) {
@@ -207,6 +235,10 @@ export function LoginForm({
     }
   }
 
+  const isResolvingProfile =
+    !submittingRef.current &&
+    (authStatus === 'authenticated' || authStatus === 'profileLoading')
+
   return (
     <div className="flex flex-col gap-6 rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
       <div className="flex flex-col gap-1.5 text-center">
@@ -215,6 +247,16 @@ export function LoginForm({
           Sign in to continue learning or teaching on Nexus E-Learning.
         </p>
       </div>
+
+      {isResolvingProfile && (
+        <div
+          role="status"
+          className="flex items-center justify-center gap-2 rounded-lg border border-brand-royal/30 bg-brand-royal/10 p-3 text-sm text-foreground"
+        >
+          <Loader2 className="size-4 animate-spin text-brand-royal" aria-hidden="true" />
+          <span>Verifying your account profile and role...</span>
+        </div>
+      )}
 
       {error && (
         <div
@@ -230,7 +272,7 @@ export function LoginForm({
         type="button"
         size="lg"
         className="h-10 gap-2"
-        disabled={loading}
+        disabled={loading || isResolvingProfile}
         onClick={handleGoogleLogin}
       >
         {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <LogIn className="size-4" aria-hidden="true" />}
@@ -290,9 +332,17 @@ export function LoginForm({
           </div>
         </div>
 
-        <Button type="submit" variant="outline" size="lg" className="h-10 gap-2" disabled={loading}>
-          {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-          {loading ? 'Signing in...' : 'Sign in with password'}
+        <Button
+          type="submit"
+          variant="outline"
+          size="lg"
+          className="h-10 gap-2"
+          disabled={loading || isResolvingProfile}
+        >
+          {(loading || isResolvingProfile) && (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          )}
+          {loading || isResolvingProfile ? 'Signing in...' : 'Sign in with password'}
         </Button>
       </form>
 
@@ -316,6 +366,7 @@ export function LoginForm({
 }
 
 export function StudentRegisterForm() {
+  const router = useRouter()
   const { signInWithGoogle, registerWithEmailPassword } = useFirebase()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -341,8 +392,10 @@ export function StudentRegisterForm() {
     submittingRef.current = true
     setLoading(true)
     try {
-      const { user } = await signInWithGoogle('student')
-      window.location.assign(resolvePostAuthDestination(user.activeRole))
+      const { user, hasTutorApplication, isVerifiedTutor } = await signInWithGoogle('student')
+      router.replace(
+        resolvePostAuthDestination(user.activeRole, undefined, hasTutorApplication, isVerifiedTutor),
+      )
     } catch (err) {
       const friendly = getFriendlyFirebaseAuthMessage(err, 'google')
       if (friendly) setError(friendly)
@@ -417,10 +470,10 @@ export function StudentRegisterForm() {
 
       if (result.needsEmailVerification) {
         setSuccessMsg('Account created! Redirecting to email verification...')
-        window.location.assign('/verify-email?registered=student')
+        router.replace('/verify-email?registered=student')
         return
       }
-      window.location.assign('/student/dashboard')
+      router.replace('/student/dashboard')
     } catch (err) {
       const friendly = getFriendlyFirebaseAuthMessage(err, 'register')
       setError(friendly || 'Unable to create your student account right now. Please try again.')
@@ -677,6 +730,7 @@ export function StudentRegisterForm() {
 }
 
 export function TutorRegisterForm() {
+  const router = useRouter()
   const { signInWithGoogle, registerWithEmailPassword } = useFirebase()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -699,19 +753,20 @@ export function TutorRegisterForm() {
     submittingRef.current = true
     setLoading(true)
     try {
-      const { user, isVerifiedTutor } = await signInWithGoogle('tutor', {
+      const { user, hasTutorApplication, isVerifiedTutor } = await signInWithGoogle('tutor', {
         fullName,
         phone,
         teachingType,
         primarySubject,
       })
-      if (user.activeRole === 'admin') {
-        window.location.assign('/admin/dashboard')
-      } else if (isVerifiedTutor) {
-        window.location.assign('/tutor/dashboard')
-      } else {
-        window.location.assign('/tutor/application')
-      }
+      router.replace(
+        resolvePostAuthDestination(
+          user.activeRole,
+          undefined,
+          hasTutorApplication || true,
+          isVerifiedTutor,
+        ),
+      )
     } catch (err) {
       const friendly = getFriendlyFirebaseAuthMessage(err, 'google')
       if (friendly) setError(friendly)
@@ -766,10 +821,10 @@ export function TutorRegisterForm() {
       })
       if (result.needsEmailVerification) {
         setSuccessMsg('Tutor account created! Redirecting to email verification...')
-        window.location.assign('/verify-email?registered=tutor')
+        router.replace('/verify-email?registered=tutor')
         return
       }
-      window.location.assign('/tutor/application')
+      router.replace('/tutor/application')
     } catch (err) {
       const friendly = getFriendlyFirebaseAuthMessage(err, 'register')
       setError(friendly || 'Unable to create your tutor account right now. Please try again.')
@@ -993,6 +1048,7 @@ export function VerifyEmailForm({
 }: {
   registeredRole?: 'student' | 'tutor'
 }) {
+  const router = useRouter()
   const {
     firebaseUser,
     authReady,
@@ -1036,10 +1092,10 @@ export function VerifyEmailForm({
           session.hasTutorApplication || registeredRole === 'tutor',
           session.isVerifiedTutor,
         )
-        window.location.assign(dest)
+        router.replace(dest)
         return
       }
-      window.location.assign(registeredRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
+      router.replace(registeredRole === 'tutor' ? '/tutor/application' : '/student/dashboard')
     } catch (err) {
       const friendly = getFriendlyFirebaseAuthMessage(err, 'verify')
       setError(friendly || 'Unable to check verification status right now.')
@@ -1075,7 +1131,7 @@ export function VerifyEmailForm({
           session.hasTutorApplication,
           session.isVerifiedTutor,
         )
-        window.location.assign(dest)
+        router.replace(dest)
       } else {
         setStatusMessage('Your profile record is now saved. Verify your email link to continue.')
       }
@@ -1087,7 +1143,8 @@ export function VerifyEmailForm({
   async function handleSignOut() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
     await signOutFirebase().catch(() => {})
-    window.location.assign('/login')
+    router.replace('/login')
+    router.refresh()
   }
 
   return (

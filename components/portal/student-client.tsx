@@ -18,6 +18,7 @@ import {
   Star,
   Video,
 } from 'lucide-react'
+import { useFirebase } from '@/components/firebase/firebase-provider'
 import { LiveClassroomModal, SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
 import { formatDateShort, formatDateTime } from '@/lib/format'
@@ -179,6 +180,7 @@ export function CoursePlayerClient({
   tutorName: string
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [completed, setCompleted] = useState<string[]>(initialCompleted)
   const [busyLesson, setBusyLesson] = useState<string | null>(null)
   const [activeMaterial, setActiveMaterial] = useState<{ token: string; title: string } | null>(null)
@@ -211,6 +213,7 @@ export function CoursePlayerClient({
       const data = await res.json()
       if (res.ok && Array.isArray(data.completedLessonIds)) {
         setCompleted(data.completedLessonIds)
+        scheduleSyncToFirestore()
         router.refresh()
       }
     } finally {
@@ -241,6 +244,7 @@ export function CoursePlayerClient({
     setQTitle('')
     setQBody('')
     setQStatus('Question posted to your tutor.')
+    scheduleSyncToFirestore()
   }
 
   async function submitReview(e: React.FormEvent) {
@@ -266,6 +270,7 @@ export function CoursePlayerClient({
     }
     setReviewSubmitted(true)
     setRevMsg('Verified review published!')
+    scheduleSyncToFirestore()
     router.refresh()
   }
 
@@ -505,6 +510,7 @@ export function AssessmentsRunnerClient({
   coursesById: Record<string, string>
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [attempts, setAttempts] = useState(initialAttempts)
   const [activeAttempt, setActiveAttempt] = useState<AssessmentAttempt | null>(null)
   const [activeAssessment, setActiveAssessment] = useState<Assessment | null>(null)
@@ -576,6 +582,7 @@ export function AssessmentsRunnerClient({
       setAnswers(prefilled)
       setActiveAssessment(assessment)
       setActiveAttempt(att)
+      scheduleSyncToFirestore()
     } finally {
       setBusy(false)
     }
@@ -603,7 +610,10 @@ export function AssessmentsRunnerClient({
           answers: buildAnswerList(activeAssessment),
         }),
       })
-      if (res.ok) setStatusMsg('Progress saved to server.')
+      if (res.ok) {
+        setStatusMsg('Progress saved to server.')
+        scheduleSyncToFirestore()
+      }
     } finally {
       setBusy(false)
     }
@@ -637,6 +647,7 @@ export function AssessmentsRunnerClient({
           ? `Submitted! Objective score: ${updated.finalScore}/${activeAssessment.totalMarks} (${updated.percentage}%).`
           : 'Submitted! Written answers queued for AI-assisted tutor review before results are released.',
       )
+      scheduleSyncToFirestore()
       router.refresh()
     } finally {
       setBusy(false)
@@ -826,6 +837,7 @@ export function StudentQuestionsClient({
   courses: Course[]
   questions: CourseQuestion[]
 }) {
+  const { scheduleSyncToFirestore } = useFirebase()
   const [questions, setQuestions] = useState(initialQuestions)
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -857,6 +869,7 @@ export function StudentQuestionsClient({
     setBody('')
     setAttachmentName('')
     setMsg('Question submitted!')
+    scheduleSyncToFirestore()
   }
 
   async function markResolved(questionId: string) {
@@ -867,6 +880,7 @@ export function StudentQuestionsClient({
     })
     if (res.ok) {
       setQuestions((prev) => prev.map((q) => (q.id === questionId ? { ...q, isResolved: true } : q)))
+      scheduleSyncToFirestore()
     }
   }
 
@@ -956,6 +970,7 @@ export function StudentMessagesClient({
   conversations: Conversation[]
   complaints: Complaint[]
 }) {
+  const { scheduleSyncToFirestore } = useFirebase()
   const [conversations, setConversations] = useState(initialConversations)
   const [complaints, setComplaints] = useState(initialComplaints)
   const [replyByConv, setReplyByConv] = useState<Record<string, string>>({})
@@ -977,6 +992,7 @@ export function StudentMessagesClient({
     if (res.ok) {
       setConversations((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
       setReplyByConv((prev) => ({ ...prev, [conversationId]: '' }))
+      scheduleSyncToFirestore()
     }
   }
 
@@ -997,6 +1013,7 @@ export function StudentMessagesClient({
     setSubject('')
     setDescription('')
     setCmpMsg('Support report submitted to platform administration.')
+    scheduleSyncToFirestore()
   }
 
   return (
@@ -1099,6 +1116,7 @@ export function StudentSettingsClient({
   profile: StudentProfile
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [fullName, setFullName] = useState(initName)
   const [phone, setPhone] = useState(initPhone || '')
   const [educationLevel, setEducationLevel] = useState(profile.educationLevel)
@@ -1140,7 +1158,10 @@ export function StudentSettingsClient({
       })
       const data = await res.json()
       setMsg(res.ok ? 'Profile settings saved.' : data.error || 'Could not update.')
-      if (res.ok) router.refresh()
+      if (res.ok) {
+        scheduleSyncToFirestore()
+        router.refresh()
+      }
     } finally {
       setSaving(false)
     }

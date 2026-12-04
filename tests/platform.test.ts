@@ -48,7 +48,7 @@ import {
   verifyCertificatePublic,
 } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
-import { resetStoreForTests } from '@/lib/server/store'
+import { getStore, resetStoreForTests } from '@/lib/server/store'
 
 function makeAuthedRequest(url: string, userId: string, role: 'student' | 'tutor' | 'admin', body?: unknown) {
   const token = signSessionToken(userId, role)
@@ -2035,4 +2035,174 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.ok(body.docTokens[body.application.documents[0]!.id])
     assert.ok(body.docTokens[body.application.documents[1]!.id])
   })
+
+  it('30. Cold-start verified tutor session never flashes student role and tutor intent cleans up student profiles', async () => {
+    const store = resetStoreForTests()
+
+    // 1. Verified tutor signed session token restores verified tutor profile on cold server start
+    const verifiedSessionToken = signSessionToken('fb-verified-cold-tutor', 'tutor', 3600, {
+      email: 'verified.cold.tutor@example.com',
+      fullName: 'Grace Njeri',
+      roles: ['tutor'],
+      emailVerified: true,
+      isVerifiedTutor: true,
+      primarySubject: 'Physics',
+    })
+    const coldTutorReq = new NextRequest('http://localhost:3000/tutor/dashboard', {
+      headers: {
+        cookie: `nexus_session=${verifiedSessionToken}`,
+      },
+    })
+    const restoredTutor = await getAuthenticatedUser(coldTutorReq)
+    assert.ok(restoredTutor)
+    assert.deepEqual(restoredTutor.roles, ['tutor'])
+    assert.equal(restoredTutor.activeRole, 'tutor')
+    assert.equal(isVerifiedTutorAccount(restoredTutor, store), true)
+    assert.equal(
+      store.studentProfiles.some((s) => s.userId === restoredTutor.id),
+      false,
+    )
+
+    // 2. Hydration with userPrivate.intendedRole === 'tutor' clears accidental student profile & keeps tutor application
+    resetStoreForTests()
+    const applicant = upsertFirebaseUser({
+      uid: 'fb-applicant-cleanup-1',
+      email: 'applicant.cleanup@example.com',
+      fullName: 'Samuel Korir',
+      emailVerified: true,
+    })
+    // Simulate accidental pre-existing student profile before Firestore profile finished loading
+    assert.equal(
+      getStore().studentProfiles.some((s) => s.userId === applicant.id),
+      true,
+    )
+    hydrateStoreFromFirestore({
+      user: applicant,
+      payload: {
+        userPublic: {
+          uid: applicant.id,
+          email: applicant.email,
+          fullName: applicant.fullName,
+          roles: ['student'],
+          activeRole: 'student',
+          emailVerified: true,
+          accountStatus: 'active',
+          isSuspended: false,
+        },
+        userPrivate: {
+          phone: '+254722998877',
+          intendedRole: 'tutor',
+          teachingType: 'Academic School',
+          primarySubject: 'Chemistry',
+        },
+      },
+    })
+    const afterHydrate = getStore()
+    assert.equal(
+      afterHydrate.studentProfiles.some((s) => s.userId === applicant.id),
+      false,
+    )
+    const appDraft = getTutorApplicationForUser(applicant.id)
+    assert.ok(appDraft)
+    assert.equal(appDraft.status, 'draft')
+    assert.deepEqual(appDraft.subjects, ['Chemistry'])
+
+    // 3. No nexus_session & no valid firebase session returns null (never auto-creates default student)
+    resetStoreForTests()
+    const bareReq = new NextRequest('http://localhost:3000/login')
+    const bareUser = await getAuthenticatedUser(bareReq)
+    assert.equal(bareUser, null)
+  })
+
+  it('31. /api/files/[token]?raw=1 handles missing ephemeral /tmp tutor documents cleanly without 404 errors', async () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+    const outsider = registerAccount({
+      fullName: 'Outsider Learner',
+      email: 'outsider.files@example.com',
+      password: 'Password123!',
+      intendedRole: 'student',
+    })
+    const applicant = registerAccount({
+      fullName: 'Lilian Mutiso',
+      email: 'lilian.files@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+
+    const app = upsertTutorApplication(applicant.id, {
+      fullLegalName: 'Lilian Mutiso',
+      email: applicant.email,
+      phone: '+254712345001',
+      residentialAddress: 'Kilimani, Nairobi',
+      idNumber: '31220011',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      experienceYears: 4,
+      qualificationsSummary: 'BEd Mathematics',
+      referencesSummary: 'Principal Otieno',
+      subjects: ['Mathematics'],
+      levels: ['Senior School'],
+      submitNow: true,
+      newDocuments: [
+        {
+          kind: 'national_id',
+          fileName: 'lilian-id-scan.png',
+          mimeType: 'image/png',
+          sizeBytes: 65000,
+          storagePath: 'private/tutor-docs/missing-ephemeral-id.png',
+        },
+        {
+          kind: 'certificate',
+          fileName: 'lilian-degree.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 120000,
+          storagePath: 'private/tutor-docs/missing-ephemeral-degree.pdf',
+        },
+      ],
+    })
+
+    const imageDoc = app.documents.find((d) => d.kind === 'national_id')!
+    const pdfDoc = app.documents.find((d) => d.kind === 'certificate')!
+    const imgToken = createSignedFileToken('tutor_document', imageDoc.id, admin.id)
+    const pdfToken = createSignedFileToken('tutor_document', pdfDoc.id, admin.id)
+
+    // Metadata endpoint reports hasLocalBinary: false without failing
+    const metaRes = await getFileRoute(
+      makeAuthedRequest(`http://localhost:3000/api/files/${imgToken}`, admin.id, 'admin'),
+      { params: Promise.resolve({ token: imgToken }) },
+    )
+    assert.equal(metaRes.status, 200)
+    const metaJson = (await metaRes.json()) as { hasLocalBinary: boolean; watermarkedPreview: string }
+    assert.equal(metaJson.hasLocalBinary, false)
+    assert.match(metaJson.watermarkedPreview, /lilian-id-scan\.png/)
+
+    // ?raw=1 for missing ephemeral image returns 200 SVG watermarked card (never 404 JSON)
+    const rawImgRes = await getFileRoute(
+      makeAuthedRequest(`http://localhost:3000/api/files/${imgToken}?raw=1`, admin.id, 'admin'),
+      { params: Promise.resolve({ token: imgToken }) },
+    )
+    assert.equal(rawImgRes.status, 200)
+    assert.match(rawImgRes.headers.get('content-type') || '', /image\/svg\+xml/)
+    const svgText = await rawImgRes.text()
+    assert.match(svgText, /lilian-id-scan\.png/)
+
+    // ?raw=1 for missing ephemeral PDF returns 200 plain-text watermarked summary (never 404 JSON)
+    const rawPdfRes = await getFileRoute(
+      makeAuthedRequest(`http://localhost:3000/api/files/${pdfToken}?raw=1`, admin.id, 'admin'),
+      { params: Promise.resolve({ token: pdfToken }) },
+    )
+    assert.equal(rawPdfRes.status, 200)
+    assert.match(rawPdfRes.headers.get('content-type') || '', /text\/plain/)
+    const txt = await rawPdfRes.text()
+    assert.match(txt, /lilian-degree\.pdf/)
+
+    // Unauthorized outsider with admin's token still receives 403
+    const outsiderRes = await getFileRoute(
+      makeAuthedRequest(`http://localhost:3000/api/files/${imgToken}?raw=1`, outsider.id, 'student'),
+      { params: Promise.resolve({ token: imgToken }) },
+    )
+    assert.equal(outsiderRes.status, 403)
+  })
 })
+

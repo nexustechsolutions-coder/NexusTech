@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import {
   Award,
@@ -150,17 +150,18 @@ export function DashboardShell({
   children: React.ReactNode
 }) {
   const pathname = usePathname()
-  const { authReady, firebaseUser, signOutFirebase } = useFirebase()
+  const router = useRouter()
+  const { authStatus, firebaseUser, signOutFirebase } = useFirebase()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
   const [notifications, setNotifications] = useState(initialNotifications)
   const [switchingRole, setSwitchingRole] = useState(false)
 
   useEffect(() => {
-    if (authReady && firebaseUser && !firebaseUser.emailVerified && role !== 'admin') {
-      window.location.replace('/verify-email')
+    if (authStatus === 'ready' && firebaseUser && !firebaseUser.emailVerified && role !== 'admin') {
+      router.replace('/verify-email')
     }
-  }, [authReady, firebaseUser, role])
+  }, [authStatus, firebaseUser, role, router])
 
   const navItems = role === 'admin' ? ADMIN_NAV : role === 'tutor' ? TUTOR_NAV : STUDENT_NAV
   const roleLabel =
@@ -182,13 +183,14 @@ export function DashboardShell({
         body: JSON.stringify({ role: targetRole }),
       })
       if (res.ok) {
-        window.location.assign(
+        router.push(
           targetRole === 'admin'
             ? '/admin/dashboard'
             : targetRole === 'tutor'
               ? '/tutor/dashboard'
               : '/student/dashboard',
         )
+        router.refresh()
         return
       }
     } finally {
@@ -199,7 +201,8 @@ export function DashboardShell({
   async function handleLogout() {
     await signOutFirebase().catch(() => {})
     await fetch('/api/auth/logout', { method: 'POST' })
-    window.location.assign('/login')
+    router.replace('/login')
+    router.refresh()
   }
 
   const sidebarContent = (
@@ -406,17 +409,18 @@ export function TutorVerificationShell({
   children: React.ReactNode
 }) {
   const pathname = usePathname()
-  const { authReady, firebaseUser, signOutFirebase } = useFirebase()
+  const router = useRouter()
+  const { authStatus, firebaseUser, signOutFirebase } = useFirebase()
   const [notifOpen, setNotifOpen] = useState(false)
   const [notifications, setNotifications] = useState(initialNotifications)
   const unreadCount = notifications.filter((n) => !n.readAt).length
   const isSupportView = pathname.startsWith('/tutor/messages')
 
   useEffect(() => {
-    if (authReady && firebaseUser && !firebaseUser.emailVerified) {
-      window.location.replace('/verify-email')
+    if (authStatus === 'ready' && firebaseUser && !firebaseUser.emailVerified) {
+      router.replace('/verify-email')
     }
-  }, [authReady, firebaseUser])
+  }, [authStatus, firebaseUser, router])
 
   async function markAllRead() {
     await fetch('/api/notifications', { method: 'PATCH' })
@@ -426,7 +430,8 @@ export function TutorVerificationShell({
   async function handleLogout() {
     await signOutFirebase().catch(() => {})
     await fetch('/api/auth/logout', { method: 'POST' })
-    window.location.assign('/login')
+    router.replace('/login')
+    router.refresh()
   }
 
   return (

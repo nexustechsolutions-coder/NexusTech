@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { AlertCircle, CheckCircle2, CreditCard, ShieldCheck, Smartphone } from 'lucide-react'
+import { useFirebase } from '@/components/firebase/firebase-provider'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -27,6 +28,7 @@ export function EnrollPanel({
   providerLabel: string
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore, syncNowToFirestore } = useFirebase()
   const [selectedPlanId, setSelectedPlanId] = useState(plans[0]?.id || '')
   const [channel, setChannel] = useState<'mpesa' | 'card'>('mpesa')
   const [phone, setPhone] = useState('')
@@ -83,6 +85,7 @@ export function EnrollPanel({
         mode: data.mode,
         instructions: data.instructions,
       })
+      scheduleSyncToFirestore()
     } catch {
       setError('Network error initiating checkout.')
     } finally {
@@ -108,6 +111,7 @@ export function EnrollPanel({
         setError(data.error || 'Verification failed.')
         return
       }
+      await syncNowToFirestore().catch(() => {})
       router.push(`/student/courses/${courseId}`)
       router.refresh()
     } catch {

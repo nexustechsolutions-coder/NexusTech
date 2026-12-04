@@ -18,11 +18,35 @@ export async function POST(req: NextRequest) {
     const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
     if (!user && idToken) {
       const decoded = await verifyFirebaseIdToken(idToken, { allowUnverified: true })
+      const priv =
+        payload.userPrivate && typeof payload.userPrivate === 'object'
+          ? (payload.userPrivate as {
+              intendedRole?: 'student' | 'tutor'
+              teachingType?: 'Academic School' | 'University / Tertiary' | 'Coding / Skills' | 'Languages'
+              primarySubject?: string
+              phone?: string
+            })
+          : undefined
+      const pub =
+        payload.userPublic && typeof payload.userPublic === 'object'
+          ? (payload.userPublic as { fullName?: string; roles?: string[] })
+          : undefined
+      const inferredIntendedRole =
+        priv?.intendedRole === 'tutor' ||
+        (Array.isArray(pub?.roles) && pub.roles.includes('tutor')) ||
+        (Array.isArray(payload.tutorApplications) && payload.tutorApplications.length > 0) ||
+        (Array.isArray(payload.tutorProfiles) && payload.tutorProfiles.length > 0)
+          ? ('tutor' as const)
+          : priv?.intendedRole
       user = upsertFirebaseUser({
         uid: decoded.uid,
         email: decoded.email,
-        fullName: decoded.name,
+        fullName: pub?.fullName || decoded.name,
+        phone: priv?.phone,
         emailVerified: decoded.emailVerified,
+        intendedRole: inferredIntendedRole,
+        teachingType: priv?.teachingType,
+        primarySubject: priv?.primarySubject,
       })
     }
 
@@ -40,13 +64,14 @@ export async function POST(req: NextRequest) {
         phone: user.phone || tutorApp?.phone,
         roles: user.roles,
         emailVerified: user.emailVerified,
-        ...(tutorApp && !user.roles.includes('admin') && !user.roles.includes('tutor')
+        isVerifiedTutor,
+        ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
           ? {
               intendedRole: 'tutor' as const,
-              teachingType: tutorApp.teachingType,
-              primarySubject: tutorApp.subjects[0],
-              applicationId: tutorApp.id,
-              applicationStatus: tutorApp.status,
+              teachingType: tutorApp?.teachingType,
+              primarySubject: tutorApp?.subjects[0],
+              applicationId: tutorApp?.id,
+              applicationStatus: tutorApp?.status,
             }
           : {}),
       })

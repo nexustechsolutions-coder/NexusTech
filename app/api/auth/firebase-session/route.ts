@@ -129,9 +129,13 @@ export async function POST(req: NextRequest) {
       linkFromUserId,
     })
 
-    const tutorApp = getTutorApplicationForUser(user.id)
+    const tutorApp = getTutorApplicationForUser(user.id, user.firebaseUid)
     const isVerifiedTutor = isVerifiedTutorAccount(user)
-    const hasTutorApplication = Boolean(tutorApp || (user.roles.includes('tutor') && !isVerifiedTutor))
+    const hasTutorApplication = Boolean(
+      tutorApp ||
+        intendedRole === 'tutor' ||
+        ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor),
+    )
 
     const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
       email: user.email,
@@ -139,11 +143,12 @@ export async function POST(req: NextRequest) {
       phone: user.phone || tutorApp?.phone,
       roles: user.roles,
       emailVerified: user.emailVerified,
+      isVerifiedTutor,
       ...(hasTutorApplication && !user.roles.includes('admin') && !user.roles.includes('tutor')
         ? {
             intendedRole: 'tutor' as const,
-            teachingType: tutorApp?.teachingType,
-            primarySubject: tutorApp?.subjects[0],
+            teachingType: tutorApp?.teachingType || bodyHints.teachingType,
+            primarySubject: tutorApp?.subjects[0] || bodyHints.primarySubject,
             applicationId: tutorApp?.id,
             applicationStatus: tutorApp?.status,
           }

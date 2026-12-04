@@ -49,24 +49,32 @@ import type {
 
 export function TutorPortalSync() {
   const pathname = usePathname()
-  const { authReady, firebaseUser, refreshFromFirestore } = useFirebase()
-  const lastSyncRef = useRef<{ path: string; at: number }>({ path: '', at: 0 })
+  const router = useRouter()
+  const { authReady, firebaseUser, resolvedSession, refreshFromFirestore } = useFirebase()
+  const syncedUidRef = useRef<string | null>(null)
+  const pathnameRef = useRef(pathname)
+  pathnameRef.current = pathname
 
   useEffect(() => {
-    if (!authReady || !firebaseUser?.emailVerified) return
-    const now = Date.now()
-    if (lastSyncRef.current.path === pathname && now - lastSyncRef.current.at < 8000) {
+    if (!firebaseUser) {
+      syncedUidRef.current = null
       return
     }
-    lastSyncRef.current = { path: pathname, at: now }
-    void refreshFromFirestore()
+    if (!authReady || !firebaseUser.emailVerified) return
+    if (syncedUidRef.current === firebaseUser.uid) return
+    syncedUidRef.current = firebaseUser.uid
+    const alreadyResolved =
+      resolvedSession?.user.firebaseUid === firebaseUser.uid ||
+      resolvedSession?.user.id === firebaseUser.uid
+    void refreshFromFirestore({ silent: alreadyResolved })
       .then((updatedUser) => {
-        if (pathname.startsWith('/tutor/application') && updatedUser?.isVerifiedTutor) {
-          window.location.assign('/tutor/dashboard')
+        if (pathnameRef.current.startsWith('/tutor/application') && updatedUser?.isVerifiedTutor) {
+          router.replace('/tutor/dashboard')
+          router.refresh()
         }
       })
       .catch(() => {})
-  }, [pathname, authReady, firebaseUser, refreshFromFirestore])
+  }, [authReady, firebaseUser, resolvedSession, refreshFromFirestore, router])
 
   return null
 }
@@ -240,7 +248,8 @@ export function TutorApplicationClient({
         ? ((await loginRes.json().catch(() => ({}))) as { isVerifiedTutor?: boolean })
         : null
       if (updatedUser?.isVerifiedTutor || loginData?.isVerifiedTutor) {
-        window.location.assign('/tutor/dashboard')
+        router.replace('/tutor/dashboard')
+        router.refresh()
         return
       }
       router.refresh()
@@ -264,7 +273,8 @@ export function TutorApplicationClient({
         primarySubject: subjects[0] || undefined,
       })
       if (verifiedAfterLink) {
-        window.location.assign('/tutor/dashboard')
+        router.replace('/tutor/dashboard')
+        router.refresh()
         return
       }
       setMsg('Google account connected! Your verification application will sync automatically with administrators.')
@@ -1176,6 +1186,7 @@ export function TutorApplicationClient({
 
 export function TutorProfileEditorClient({ profile }: { profile: TutorProfile }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [title, setTitle] = useState(profile.title)
   const [bio, setBio] = useState(profile.bio)
   const [methodology, setMethodology] = useState(profile.methodology)
@@ -1205,7 +1216,10 @@ export function TutorProfileEditorClient({ profile }: { profile: TutorProfile })
     })
     const data = await res.json()
     setMsg(res.ok ? 'Public tutor profile updated.' : data.error || 'Update failed.')
-    if (res.ok) router.refresh()
+    if (res.ok) {
+      scheduleSyncToFirestore()
+      router.refresh()
+    }
   }
 
   return (
@@ -1448,6 +1462,7 @@ export function TutorClassesClient({
   classes: LiveClass[]
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [classes, setClasses] = useState(initialClasses)
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -1478,6 +1493,7 @@ export function TutorClassesClient({
       setTitle('')
       setDescription('')
       setMsg('Live class scheduled and enrolled students notified.')
+      scheduleSyncToFirestore()
       router.refresh()
     } else {
       setMsg(data.error || 'Could not schedule class.')
@@ -1498,6 +1514,7 @@ export function TutorClassesClient({
     const data = await res.json()
     if (res.ok) {
       setClasses((prev) => prev.map((c) => (c.id === classId ? data.liveClass : c)))
+      scheduleSyncToFirestore()
       router.refresh()
     }
   }
@@ -1587,6 +1604,7 @@ export function TutorContentClient({
   tokens: Record<string, string>
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [resources, setResources] = useState(initialResources)
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -1624,6 +1642,7 @@ export function TutorContentClient({
       setDescription('')
       setContentPreviewText('')
       setMsg('Resource uploaded & protected.')
+      scheduleSyncToFirestore()
       router.refresh()
     } else {
       setMsg(data.error || 'Upload failed.')
@@ -1639,6 +1658,7 @@ export function TutorContentClient({
     const data = await res.json()
     if (res.ok) {
       setResources((prev) => prev.map((r) => (r.id === resourceId ? data.resource : r)))
+      scheduleSyncToFirestore()
     }
   }
 
@@ -1732,6 +1752,7 @@ export function TutorAssessmentsClient({
   aiConfigured: boolean
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [assessments, setAssessments] = useState(initialAssessments)
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -1855,6 +1876,7 @@ export function TutorAssessmentsClient({
     setAssessments((prev) => [data.assessment, ...prev])
     setTitle('')
     setSaveMsg(publishNow ? 'Assessment created & published to enrolled students!' : 'Assessment saved as draft.')
+    scheduleSyncToFirestore()
     router.refresh()
   }
 
@@ -2130,6 +2152,7 @@ export function TutorMarkingClient({
   studentNamesById: Record<string, string>
 }) {
   const router = useRouter()
+  const { scheduleSyncToFirestore } = useFirebase()
   const [attempts, setAttempts] = useState(initialAttempts)
   const [edits, setEdits] = useState<
     Record<string, Record<string, { finalMarks: number; tutorFeedback: string; mode: 'accept' | 'override' }>>
@@ -2178,6 +2201,7 @@ export function TutorMarkingClient({
         return
       }
       setAttempts((prev) => prev.map((a) => (a.id === attemptId ? data.attempt : a)))
+      scheduleSyncToFirestore()
       setStatusMsg('AI marking suggestion generated — please review and approve or override.')
     } finally {
       setBusyId(null)
@@ -2220,6 +2244,7 @@ export function TutorMarkingClient({
         return
       }
       setAttempts((prev) => prev.map((a) => (a.id === attempt.id ? data.attempt : a)))
+      scheduleSyncToFirestore()
       setStatusMsg(publishNow ? 'Result slip published to student!' : 'Tutor marking review saved.')
       router.refresh()
     } finally {
@@ -2454,6 +2479,7 @@ export function TutorAnnouncementsClient({
   courses: Course[]
   announcements: Announcement[]
 }) {
+  const { scheduleSyncToFirestore } = useFirebase()
   const [announcements, setAnnouncements] = useState(initialAnnouncements)
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -2474,6 +2500,7 @@ export function TutorAnnouncementsClient({
       setTitle('')
       setBody('')
       setMsg('Announcement sent to all active course students.')
+      scheduleSyncToFirestore()
     }
   }
 
@@ -2519,6 +2546,7 @@ export function TutorMessagesClient({
   courseTitlesById: Record<string, string>
   applicantOnlySupport?: boolean
 }) {
+  const { scheduleSyncToFirestore } = useFirebase()
   const [questions, setQuestions] = useState(initialQuestions)
   const [convs, setConvs] = useState(initialConvs)
   const [qReplies, setQReplies] = useState<Record<string, string>>({})
@@ -2540,6 +2568,7 @@ export function TutorMessagesClient({
     if (res.ok) {
       setQuestions((prev) => prev.map((q) => (q.id === questionId ? data.question : q)))
       setQReplies((prev) => ({ ...prev, [questionId]: '' }))
+      scheduleSyncToFirestore()
     }
   }
 
@@ -2555,6 +2584,7 @@ export function TutorMessagesClient({
     if (res.ok) {
       setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
       setChatReplies((prev) => ({ ...prev, [conversationId]: '' }))
+      scheduleSyncToFirestore()
     }
   }
 
@@ -2575,6 +2605,7 @@ export function TutorMessagesClient({
       setConvs((prev) => [data.conversation, ...prev])
       setAdminSubject('')
       setAdminBody('')
+      scheduleSyncToFirestore()
     }
   }
 
