@@ -254,7 +254,7 @@ export function sanitizeUser(user: User): Omit<User, 'passwordHash'> {
 
 export function isEmailVerifiedOrAdmin(user: User | null): boolean {
   if (!user || user.isSuspended) return false
-  return user.emailVerified !== false || user.roles.includes('admin')
+  return user.emailVerified === true
 }
 
 export function hasAnyRole(user: User | null, roles: AppRole[]): boolean {

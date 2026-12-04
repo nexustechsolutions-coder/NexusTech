@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { TutorSubmitDraftButton } from '@/components/portal/tutor-client'
 import { formatKes } from '@/lib/format'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -16,9 +16,10 @@ export default async function TutorCoursesPage() {
     redirect('/tutor/application')
   }
 
-  const courses = store.courses.filter((c) => c.tutorId === user.id)
+  const userIds = getUserIdsSet(user)
+  const courses = store.courses.filter((c) => userIds.has(c.tutorId))
   const hasActiveAgreement = store.commissionAgreements.some(
-    (a) => a.tutorId === user.id && a.status === 'active',
+    (a) => userIds.has(a.tutorId) && a.status === 'active',
   )
 
   return (

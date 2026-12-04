@@ -47,10 +47,7 @@ export function AdminPortalSync() {
     if (!authReady || !firebaseUser.emailVerified) return
     if (syncedUidRef.current === firebaseUser.uid) return
     syncedUidRef.current = firebaseUser.uid
-    const alreadyResolved =
-      resolvedSession?.user.firebaseUid === firebaseUser.uid ||
-      resolvedSession?.user.id === firebaseUser.uid
-    void refreshFromFirestore({ silent: alreadyResolved }).catch(() => {})
+    void refreshFromFirestore({ silent: Boolean(resolvedSession) }).catch(() => {})
   }, [authReady, firebaseUser, resolvedSession, refreshFromFirestore])
 
   return null
@@ -156,12 +153,28 @@ export function AdminApplicationsClient({
   }
 
   async function decide(app: TutorApplication, status: 'under_review' | 'info_required' | 'approved' | 'rejected') {
+    const c = getChecks(app)
+    const reviewerNotes = (notesById[app.id] ?? app.reviewerNotes ?? '').trim()
+    if (status === 'approved') {
+      if (!c.id || !c.qual) {
+        setErr('Confirm both Identity Verified and Qualifications Verified before approving.')
+        return
+      }
+      if (app.teachesMinors && !c.safe) {
+        setErr('Safeguarding Cleared must be confirmed because this educator teaches minors.')
+        return
+      }
+    }
+    if ((status === 'info_required' || status === 'rejected') && !reviewerNotes) {
+      setErr('Please provide reviewer notes explaining this decision.')
+      return
+    }
+
     const actionKey = `${app.id}:${status}`
     setBusyKey(actionKey)
     setMsg('')
     setErr('')
     try {
-      const c = getChecks(app)
       const res = await fetch('/api/admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -169,10 +182,10 @@ export function AdminApplicationsClient({
           action: 'review_application',
           applicationId: app.id,
           status,
-          reviewerNotes: notesById[app.id] ?? app.reviewerNotes ?? '',
-          identityVerified: status === 'approved' ? true : c.id,
-          qualificationsVerified: status === 'approved' ? true : c.qual,
-          safeguardingVerified: status === 'approved' ? true : c.safe,
+          reviewerNotes,
+          identityVerified: c.id,
+          qualificationsVerified: c.qual,
+          safeguardingVerified: c.safe,
           initialPlatformPercent: pctById[app.id] ?? 20,
         }),
       })
@@ -401,7 +414,7 @@ export function AdminApplicationsClient({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={cardBusy}
+                  disabled={cardBusy || app.status === 'approved'}
                   onClick={() => decide(app, 'approved')}
                 >
                   {busyKey === `${app.id}:approved`
@@ -412,6 +425,25 @@ export function AdminApplicationsClient({
                 </Button>
               </div>
             </div>
+
+            {app.decisionHistory && app.decisionHistory.length > 0 && (
+              <div className="mt-4 rounded-xl border bg-muted/20 p-3 text-xs">
+                <p className="font-semibold text-muted-foreground">Verification Audit Trail</p>
+                <ul className="mt-1.5 flex flex-col gap-1">
+                  {app.decisionHistory.slice(0, 5).map((entry, idx) => (
+                    <li key={entry.id || `${app.id}-hist-${idx}`} className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+                      <span>
+                        <span className="font-medium capitalize text-foreground">{entry.newStatus.replace('_', ' ')}</span>
+                        {' by '}
+                        {entry.adminName}
+                        {entry.notes ? ` — ${entry.notes}` : ''}
+                      </span>
+                      <span>{formatDateTime(entry.timestamp)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )
       })}

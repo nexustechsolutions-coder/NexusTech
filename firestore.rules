@@ -137,7 +137,8 @@ service cloud.firestore {
           'idNumber', 'teachingType', 'teachesMinors', 'tscNumber', 'experienceYears',
           'qualificationsSummary', 'referencesSummary', 'subjects', 'levels',
           'documents', 'submittedAt', 'status',
-          'reviewerNotes', 'identityVerified', 'qualificationsVerified',
+          'reviewerId', 'reviewerNotes', 'decidedAt', 'decisionHistory',
+          'identityVerified', 'qualificationsVerified',
           'safeguardingVerified', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -158,7 +159,10 @@ service cloud.firestore {
         (!('documents' in data) || (data.documents is list && data.documents.size() <= 10 && (data.documents.size() == 0 || data.documents[0] is map))) &&
         (!('submittedAt' in data) || isValidString(data.submittedAt, 0, 64)) &&
         data.status in ['draft', 'submitted', 'under_review', 'info_required', 'approved', 'rejected'] &&
+        (!('reviewerId' in data) || isValidString(data.reviewerId, 0, 128)) &&
         (!('reviewerNotes' in data) || isValidString(data.reviewerNotes, 0, 1000)) &&
+        (!('decidedAt' in data) || isValidString(data.decidedAt, 0, 64)) &&
+        (!('decisionHistory' in data) || (data.decisionHistory is list && data.decisionHistory.size() <= 25 && (data.decisionHistory.size() == 0 || data.decisionHistory[0] is map))) &&
         data.identityVerified is bool &&
         data.qualificationsVerified is bool &&
         data.safeguardingVerified is bool &&
@@ -696,7 +700,9 @@ service cloud.firestore {
           (incoming().tutorId == request.auth.uid &&
            incoming().status in ['draft', 'pending_review'] &&
            incoming().enrolledCount == 0 &&
-           exists(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)))
+           exists(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)).data.verified == true &&
+           get(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)).data.suspended == false)
         );
       allow update: if isVerifiedUser() && isValidId(courseId) && isValidCourse(incoming()) &&
         incoming().id == existing().id &&
@@ -708,6 +714,9 @@ service cloud.firestore {
            existing().status != 'suspended' &&
            incoming().status in ['draft', 'pending_review'] &&
            incoming().enrolledCount == existing().enrolledCount &&
+           exists(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)).data.verified == true &&
+           get(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)).data.suspended == false &&
            incoming().diff(existing()).affectedKeys().hasOnly([
              'title', 'subject', 'level', 'summary', 'methodology', 'objectives',
              'modules', 'assessmentApproach', 'plans', 'status', 'liveClassesPerWeek', 'updatedAt'

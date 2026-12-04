@@ -10,6 +10,7 @@ import {
   getRawFirebaseToken,
   getRawSessionToken,
   hashPassword,
+  isEmailVerifiedOrAdmin,
   verifyPassword,
   verifySessionToken,
 } from './auth'
@@ -17,6 +18,7 @@ import { verifyFirebaseIdToken } from './firebase-token'
 import { getStore, persistStore } from './store'
 import type {
   AppRole,
+  ApplicationStatus,
   Assessment,
   AssessmentAttempt,
   Certificate,
@@ -35,6 +37,31 @@ import type {
   TutorReview,
   User,
 } from '@/lib/types'
+
+export function getUserIdsSet(user: Pick<User, 'id' | 'firebaseUid'> | null | undefined): Set<string> {
+  if (!user) return new Set()
+  return new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
+}
+
+export function matchesUserId(
+  candidateId: string | undefined | null,
+  user: Pick<User, 'id' | 'firebaseUid'> | null | undefined,
+): boolean {
+  if (!candidateId || !user) return false
+  return candidateId === user.id || Boolean(user.firebaseUid && candidateId === user.firebaseUid)
+}
+
+export function isAdminUser(user: User | null | undefined): boolean {
+  return Boolean(user && isEmailVerifiedOrAdmin(user) && user.roles.includes('admin'))
+}
+
+export async function requireAdminUser(req?: NextRequest): Promise<User> {
+  const user = await getAuthenticatedUser(req)
+  if (!user || !isAdminUser(user)) {
+    throw new Error('Administrator privileges required.')
+  }
+  return user
+}
 
 function uuid(prefix: string) {
   return `${prefix}-${crypto.randomUUID().slice(0, 12)}`
@@ -161,14 +188,19 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           payload.roles && payload.roles.length > 0
             ? payload.roles
             : [isBootstrappedAdmin ? 'admin' : payload.activeRole]
-        const roles: AppRole[] =
-          !isBootstrappedAdmin && !rawRoles.includes('admin') && rawRoles.includes('tutor')
+        const roles: AppRole[] = isBootstrappedAdmin
+          ? Array.from(new Set<AppRole>([...rawRoles.filter((r) => r !== 'student'), 'admin']))
+          : !rawRoles.includes('admin') && rawRoles.includes('tutor')
             ? ['tutor']
             : rawRoles
-        const activeRole: AppRole =
-          !isBootstrappedAdmin && !roles.includes('admin') && roles.includes('tutor')
+        const activeRole: AppRole = isBootstrappedAdmin || roles.includes('admin')
+          ? payload.activeRole === 'tutor' && roles.includes('tutor')
+            ? 'tutor'
+            : 'admin'
+          : !roles.includes('admin') && roles.includes('tutor')
             ? 'tutor'
             : payload.activeRole
+        const emailVerified = payload.emailVerified !== false
         user = {
           id: payload.userId,
           email: emailLower,
@@ -176,11 +208,8 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           ...(payload.phone ? { phone: payload.phone } : {}),
           roles,
           activeRole,
-          emailVerified: isBootstrappedAdmin || payload.emailVerified !== false,
-          accountStatus:
-            isBootstrappedAdmin || payload.emailVerified !== false
-              ? 'active'
-              : 'pending_verification',
+          emailVerified,
+          accountStatus: emailVerified ? 'active' : 'pending_verification',
           isSuspended: false,
           createdAt: new Date().toISOString(),
         }
@@ -288,11 +317,16 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           user.emailVerified = true
           user.accountStatus = user.isSuspended ? 'suspended' : 'active'
           persistStore()
-        } else if (!payload.emailVerified && !user.roles.includes('admin') && user.emailVerified !== false) {
+        } else if (!payload.emailVerified && user.emailVerified !== false) {
           user.emailVerified = false
           user.accountStatus = user.isSuspended ? 'suspended' : 'pending_verification'
           persistStore()
         }
+      }
+      if (user && user.roles.includes('admin') && user.activeRole === 'student') {
+        user.roles = Array.from(new Set<AppRole>([...user.roles.filter((r) => r !== 'student'), 'admin']))
+        user.activeRole = 'admin'
+        persistStore()
       }
       if (
         user &&
@@ -349,6 +383,11 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         u.email.toLowerCase() === emailLower,
     )
     if (existing) {
+      if (decoded.emailVerified === false && existing.emailVerified !== false) {
+        existing.emailVerified = false
+        existing.accountStatus = existing.isSuspended ? 'suspended' : 'pending_verification'
+        persistStore()
+      }
       return existing.isSuspended ? null : existing
     }
     if (emailLower === 'nexustech8601@gmail.com') {
@@ -356,7 +395,7 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
         uid: decoded.uid,
         email: decoded.email,
         fullName: decoded.name,
-        emailVerified: true,
+        emailVerified: decoded.emailVerified,
       })
       return admin.isSuspended ? null : admin
     }
@@ -836,28 +875,72 @@ export function reviewTutorApplication(params: {
   safeguardingVerified: boolean
   initialPlatformPercent?: number
 }): TutorApplication {
+  if (!isAdminUser(params.admin)) {
+    throw new Error('Verified administrator privileges required to review tutor applications.')
+  }
   const store = getStore()
   const app = store.tutorApplications.find((a) => a.id === params.applicationId)
   if (!app) throw new Error('Tutor application not found.')
 
+  const previousStatus: ApplicationStatus = app.status
+  const trimmedNotes = params.reviewerNotes.trim()
+
+  if (params.status === 'approved') {
+    if (previousStatus === 'draft' || previousStatus === 'rejected') {
+      throw new Error('Tutor application must be submitted by the applicant before approval.')
+    }
+    if (!params.identityVerified || !params.qualificationsVerified) {
+      throw new Error('Identity and qualifications verification checks must both be confirmed before approving a tutor.')
+    }
+    if (app.teachesMinors && !params.safeguardingVerified) {
+      throw new Error('Safeguarding clearance is mandatory before approving a tutor who teaches minors.')
+    }
+    if (!app.fullLegalName.trim() || !app.email.trim() || !app.phone.trim() || app.subjects.length === 0) {
+      throw new Error('Application is incomplete and cannot be approved.')
+    }
+  }
+
+  if ((params.status === 'rejected' || params.status === 'info_required') && !trimmedNotes) {
+    throw new Error('Reviewer notes explaining the decision or required information are mandatory.')
+  }
+
+  const nowIso = new Date().toISOString()
   app.status = params.status
   app.reviewerId = params.admin.id
-  app.reviewerNotes = params.reviewerNotes
+  app.reviewerNotes = trimmedNotes
   app.identityVerified = params.identityVerified
   app.qualificationsVerified = params.qualificationsVerified
   app.safeguardingVerified = params.safeguardingVerified
 
-  if (params.status === 'approved' || params.status === 'rejected') {
-    app.decidedAt = new Date().toISOString()
+  if (params.status === 'approved' || params.status === 'rejected' || params.status === 'info_required') {
+    app.decidedAt = nowIso
   }
 
+  app.decisionHistory = app.decisionHistory || []
+  app.decisionHistory.unshift({
+    id: uuid('dec'),
+    applicationId: app.id,
+    tutorUid: app.userId,
+    adminUid: params.admin.id,
+    adminName: params.admin.fullName,
+    previousStatus,
+    newStatus: params.status,
+    timestamp: nowIso,
+    notes: trimmedNotes,
+    identityVerified: params.identityVerified,
+    qualificationsVerified: params.qualificationsVerified,
+    safeguardingVerified: params.safeguardingVerified,
+  })
+
   if (params.status === 'approved') {
-    let applicant = store.users.find((u) => u.id === app.userId || u.firebaseUid === app.userId)
+    let applicant = store.users.find((u) => matchesUserId(app.userId, u))
     if (applicant) {
       applicant.roles = applicant.roles.includes('admin') ? ['admin', 'tutor'] : ['tutor']
-      applicant.activeRole = 'tutor'
+      applicant.activeRole = applicant.roles.includes('admin') ? 'admin' : 'tutor'
       if (!applicant.fullName && app.fullLegalName) applicant.fullName = app.fullLegalName
       if (!applicant.phone && app.phone) applicant.phone = app.phone
+      applicant.updatedAt = nowIso
+      store.studentProfiles = store.studentProfiles.filter((s) => !matchesUserId(s.userId, applicant))
     } else {
       applicant = {
         id: app.userId,
@@ -868,12 +951,14 @@ export function reviewTutorApplication(params: {
         roles: ['tutor'],
         activeRole: 'tutor',
         emailVerified: true,
+        accountStatus: 'active',
         isSuspended: false,
-        createdAt: app.createdAt || new Date().toISOString(),
+        createdAt: app.createdAt || nowIso,
+        updatedAt: nowIso,
       }
       store.users.push(applicant)
     }
-    const existingTutor = store.tutorProfiles.find((t) => t.userId === app.userId)
+    const existingTutor = store.tutorProfiles.find((t) => matchesUserId(t.userId, applicant) || t.userId === app.userId)
     if (!existingTutor) {
       const baseSlug =
         app.fullLegalName
@@ -887,7 +972,7 @@ export function reviewTutorApplication(params: {
         name: app.fullLegalName || applicant.fullName || 'Verified Tutor',
         title: `${app.subjects[0] || 'Subject'} Educator`,
         verified: true,
-        suspended: false,
+        suspended: applicant.isSuspended,
         subjects: app.subjects.length ? app.subjects : ['Mathematics'],
         levels: app.levels.length ? app.levels : ['Senior School'],
         bio: app.qualificationsSummary || 'Verified educator on Nexus E-Learning.',
@@ -900,15 +985,17 @@ export function reviewTutorApplication(params: {
         rating: 5.0,
         reviewCount: 0,
         availability: 'Flexible',
-        joinedAt: new Date().toISOString().slice(0, 10),
+        joinedAt: nowIso.slice(0, 10),
       })
     } else {
       existingTutor.verified = true
-      existingTutor.suspended = false
+      existingTutor.suspended = applicant.isSuspended
     }
 
     // Create initial commission agreement awaiting tutor acceptance if none exists
-    const hasAgreement = store.commissionAgreements.some((ag) => ag.tutorId === app.userId)
+    const hasAgreement = store.commissionAgreements.some(
+      (ag) => matchesUserId(ag.tutorId, applicant) || ag.tutorId === app.userId,
+    )
     if (!hasAgreement) {
       const platformPct = params.initialPlatformPercent ?? store.settings.defaultPlatformCommissionPercent
       createCommissionAgreement({
@@ -916,7 +1003,7 @@ export function reviewTutorApplication(params: {
         admin: params.admin,
         platformPercent: platformPct,
         applicableServices: 'Courses, live classes & assessments',
-        effectiveFrom: new Date().toISOString().slice(0, 10),
+        effectiveFrom: nowIso.slice(0, 10),
       })
     }
   }
@@ -925,7 +1012,7 @@ export function reviewTutorApplication(params: {
     userId: app.userId,
     category: 'verification',
     title: `Tutor application update: ${params.status.replace('_', ' ')}`,
-    body: params.reviewerNotes || 'Your tutor application status has been updated.',
+    body: trimmedNotes || 'Your tutor application status has been updated.',
     link: '/tutor/application',
   })
 
@@ -937,6 +1024,8 @@ export function reviewTutorApplication(params: {
     entityId: app.id,
     details: {
       applicantId: app.userId,
+      previousStatus,
+      newStatus: params.status,
       identityVerified: params.identityVerified,
       qualificationsVerified: params.qualificationsVerified,
       safeguardingVerified: params.safeguardingVerified,
@@ -945,6 +1034,81 @@ export function reviewTutorApplication(params: {
 
   persistStore()
   return app
+}
+
+export function setAccountSuspension(params: {
+  targetId: string
+  admin: User
+  suspended: boolean
+}): { user?: User; tutor?: TutorProfile; updatedCourses: number } {
+  if (!isAdminUser(params.admin)) {
+    throw new Error('Administrator privileges required.')
+  }
+  const store = getStore()
+  const targetUser = store.users.find((u) => matchesUserId(params.targetId, u))
+  const tutor = store.tutorProfiles.find(
+    (t) => t.userId === params.targetId || (targetUser ? matchesUserId(t.userId, targetUser) : false),
+  )
+
+  if (!targetUser && !tutor) {
+    throw new Error('Account or tutor profile not found.')
+  }
+  if (targetUser && matchesUserId(params.admin.id, targetUser)) {
+    throw new Error('Cannot suspend your own administrator account.')
+  }
+
+  const nowIso = new Date().toISOString()
+  if (targetUser) {
+    targetUser.isSuspended = params.suspended
+    targetUser.accountStatus = params.suspended
+      ? 'suspended'
+      : targetUser.emailVerified
+        ? 'active'
+        : 'pending_verification'
+    targetUser.updatedAt = nowIso
+  }
+
+  if (tutor) {
+    tutor.suspended = params.suspended
+  }
+
+  let updatedCourses = 0
+  if (params.suspended) {
+    for (const c of store.courses) {
+      const ownsCourse =
+        c.tutorId === params.targetId ||
+        (targetUser ? matchesUserId(c.tutorId, targetUser) : false) ||
+        (tutor ? c.tutorId === tutor.userId : false)
+      if (ownsCourse && (c.status === 'published' || c.status === 'pending_review')) {
+        c.status = 'suspended'
+        updatedCourses += 1
+      }
+    }
+  }
+
+  addAuditLog({
+    actorId: params.admin.id,
+    actorName: params.admin.fullName,
+    action: params.suspended ? 'SUSPEND_ACCOUNT' : 'REINSTATE_ACCOUNT',
+    entityType: tutor ? 'tutor_profile' : 'user',
+    entityId: targetUser?.id || tutor?.userId || params.targetId,
+    details: { suspended: params.suspended, updatedCourses },
+  })
+
+  const notifyId = targetUser?.id || tutor?.userId
+  if (notifyId) {
+    pushNotification({
+      userId: notifyId,
+      category: 'account',
+      title: params.suspended ? 'Account suspended' : 'Account reinstated',
+      body: params.suspended
+        ? 'Your Nexus E-Learning account has been suspended by an administrator. Please contact support.'
+        : 'Your Nexus E-Learning account has been reinstated.',
+    })
+  }
+
+  persistStore()
+  return { user: targetUser, tutor, updatedCourses }
 }
 
 // Commission Agreements -------------------------------------------------------
@@ -1006,14 +1170,14 @@ export function acceptCommissionAgreement(agreementId: string, tutorUser: User):
   const store = getStore()
   const agreement = store.commissionAgreements.find((a) => a.id === agreementId)
   if (!agreement) throw new Error('Agreement not found.')
-  if (agreement.tutorId !== tutorUser.id) throw new Error('Forbidden.')
+  if (!matchesUserId(agreement.tutorId, tutorUser)) throw new Error('Forbidden.')
   if (agreement.status !== 'pending_acceptance') {
     throw new Error('Agreement is not awaiting acceptance.')
   }
 
   // Supersede previous active agreement for this tutor
   for (const existing of store.commissionAgreements) {
-    if (existing.tutorId === tutorUser.id && existing.status === 'active') {
+    if (matchesUserId(existing.tutorId, tutorUser) && existing.status === 'active') {
       existing.status = 'superseded'
     }
   }
@@ -1052,12 +1216,12 @@ export function createCourse(
   },
 ): Course {
   const store = getStore()
-  const tutor = store.tutorProfiles.find((t) => t.userId === tutorUser.id)
-  if (!tutor || !tutor.verified || tutor.suspended) {
+  const tutor = store.tutorProfiles.find((t) => matchesUserId(t.userId, tutorUser))
+  if (!tutor || !tutor.verified || tutor.suspended || tutorUser.isSuspended) {
     throw new Error('Only verified, active tutors can create courses.')
   }
   const activeAgreement = store.commissionAgreements.find(
-    (a) => a.tutorId === tutorUser.id && a.status === 'active',
+    (a) => matchesUserId(a.tutorId, tutorUser) && a.status === 'active',
   )
   if (input.submitForReview && !activeAgreement) {
     throw new Error(
@@ -1119,15 +1283,15 @@ export function submitDraftCourseForReview(courseId: string, tutorUser: User): C
   const store = getStore()
   const course = store.courses.find((c) => c.id === courseId)
   if (!course) throw new Error('Course not found.')
-  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+  if (!matchesUserId(course.tutorId, tutorUser) && !tutorUser.roles.includes('admin')) {
     throw new Error('Forbidden.')
   }
-  const tutor = store.tutorProfiles.find((t) => t.userId === course.tutorId)
+  const tutor = store.tutorProfiles.find((t) => t.userId === course.tutorId || matchesUserId(t.userId, tutorUser))
   if (!tutor || !tutor.verified || tutor.suspended) {
     throw new Error('Your tutor profile must be verified and active before submitting courses.')
   }
   const activeAgreement = store.commissionAgreements.find(
-    (a) => a.tutorId === course.tutorId && a.status === 'active',
+    (a) => (a.tutorId === course.tutorId || matchesUserId(a.tutorId, tutorUser)) && a.status === 'active',
   )
   if (!activeAgreement) {
     throw new Error(
@@ -1196,7 +1360,7 @@ export function addCourseResource(
   const store = getStore()
   const course = store.courses.find((c) => c.id === input.courseId)
   if (!course) throw new Error('Course not found.')
-  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+  if (!matchesUserId(course.tutorId, tutorUser) && !tutorUser.roles.includes('admin')) {
     throw new Error('Forbidden.')
   }
   const existingCount = store.courseResources.filter((r) => r.courseId === input.courseId).length
@@ -1634,7 +1798,7 @@ export function createAssessment(
   const store = getStore()
   const course = store.courses.find((c) => c.id === input.courseId)
   if (!course) throw new Error('Course not found.')
-  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+  if (!matchesUserId(course.tutorId, tutorUser) && !tutorUser.roles.includes('admin')) {
     throw new Error('Forbidden.')
   }
   const hasUnapproved = input.questions.some((q) => !q.tutorApproved)
@@ -1883,7 +2047,7 @@ export function reviewMarkingAndOptionallyPublish(params: {
   if (!attempt) throw new Error('Attempt not found.')
   const assessment = store.assessments.find((a) => a.id === attempt.assessmentId)
   if (!assessment) throw new Error('Assessment not found.')
-  if (assessment.tutorId !== params.reviewer.id && !params.reviewer.roles.includes('admin')) {
+  if (!matchesUserId(assessment.tutorId, params.reviewer) && !params.reviewer.roles.includes('admin')) {
     throw new Error('Forbidden.')
   }
 
@@ -2049,7 +2213,7 @@ export function createLiveClass(
   const store = getStore()
   const course = store.courses.find((c) => c.id === input.courseId)
   if (!course) throw new Error('Course not found.')
-  if (course.tutorId !== tutorUser.id && !tutorUser.roles.includes('admin')) {
+  if (!matchesUserId(course.tutorId, tutorUser) && !tutorUser.roles.includes('admin')) {
     throw new Error('Forbidden.')
   }
 
@@ -2097,14 +2261,27 @@ export function submitTutorReview(params: {
   comment: string
 }): TutorReview {
   const store = getStore()
+  const course = store.courses.find((c) => c.id === params.courseId)
+  if (!course) {
+    throw new Error('Course not found.')
+  }
+  const targetTutorUser = store.users.find(
+    (u) => u.id === params.tutorId || u.firebaseUid === params.tutorId,
+  )
+  const targetTutorMatchesCourse =
+    course.tutorId === params.tutorId ||
+    (targetTutorUser ? matchesUserId(course.tutorId, targetTutorUser) : false)
+  if (!targetTutorMatchesCourse) {
+    throw new Error('Selected tutor does not match this course.')
+  }
   const enrolled = store.enrollments.some(
-    (e) => e.studentId === params.student.id && e.courseId === params.courseId,
+    (e) => matchesUserId(e.studentId, params.student) && e.courseId === params.courseId,
   )
   if (!enrolled) {
     throw new Error('Only students who have enrolled in this course can submit a verified review.')
   }
   const duplicate = store.tutorReviews.some(
-    (r) => r.studentId === params.student.id && r.courseId === params.courseId,
+    (r) => matchesUserId(r.studentId, params.student) && r.courseId === params.courseId,
   )
   if (duplicate) {
     throw new Error('You have already reviewed this course.')
@@ -2115,7 +2292,7 @@ export function submitTutorReview(params: {
   ) / 10
   const review: TutorReview = {
     id: uuid('rev'),
-    tutorId: params.tutorId,
+    tutorId: course.tutorId,
     studentId: params.student.id,
     studentName: params.student.fullName,
     courseId: params.courseId,
@@ -2131,9 +2308,11 @@ export function submitTutorReview(params: {
   store.tutorReviews.unshift(review)
 
   // Recalculate tutor rating
-  const tutor = store.tutorProfiles.find((t) => t.userId === params.tutorId)
+  const tutor = store.tutorProfiles.find((t) => t.userId === course.tutorId || t.userId === params.tutorId)
   if (tutor) {
-    const visible = store.tutorReviews.filter((r) => r.tutorId === params.tutorId && !r.isHidden)
+    const visible = store.tutorReviews.filter(
+      (r) => (r.tutorId === tutor.userId || r.tutorId === params.tutorId) && !r.isHidden,
+    )
     const sum = visible.reduce((acc, r) => acc + r.rating, 0)
     tutor.reviewCount = visible.length
     tutor.rating = visible.length ? Math.round((sum / visible.length) * 10) / 10 : 5.0
@@ -2224,9 +2403,16 @@ export function createQuestionReply(params: {
   const store = getStore()
   const q = store.courseQuestions.find((item) => item.id === params.questionId)
   if (!q) throw new Error('Question not found.')
-  const role: AppRole = params.user.roles.includes('tutor')
+  const course = store.courses.find((c) => c.id === q.courseId)
+  const isCourseTutor = Boolean(course && matchesUserId(course.tutorId, params.user))
+  const isQuestionAuthor = matchesUserId(q.studentId, params.user)
+  const isEnrolledStudent = hasActiveEnrollment(params.user.id, q.courseId)
+  if (!isQuestionAuthor && !isCourseTutor && !isEnrolledStudent && !isAdminUser(params.user)) {
+    throw new Error('Forbidden.')
+  }
+  const role: AppRole = isCourseTutor && params.user.roles.includes('tutor')
     ? 'tutor'
-    : params.user.roles.includes('admin')
+    : isAdminUser(params.user)
       ? 'admin'
       : 'student'
 
@@ -2239,10 +2425,10 @@ export function createQuestionReply(params: {
     isPrivate: Boolean(params.isPrivate),
     createdAt: new Date().toISOString(),
   })
-  if (params.shareWithClass !== undefined) {
+  if (params.shareWithClass !== undefined && (isCourseTutor || isAdminUser(params.user))) {
     q.isSharedWithClass = params.shareWithClass
   }
-  if (q.studentId !== params.user.id) {
+  if (!matchesUserId(q.studentId, params.user)) {
     pushNotification({
       userId: q.studentId,
       category: 'qa',
@@ -2291,7 +2477,7 @@ export function upsertFirebaseUser(params: {
   const store = getStore()
   const email = params.email.trim().toLowerCase()
   const isBootstrappedAdmin = email === 'nexustech8601@gmail.com'
-  const resolvedEmailVerified = isBootstrappedAdmin ? true : params.emailVerified ?? true
+  const resolvedEmailVerified = params.emailVerified ?? true
 
   if (params.intendedRole !== 'tutor' && params.isMinor && !params.guardianConsent) {
     throw new Error('Guardian consent is required for learners under 18.')
@@ -2323,8 +2509,8 @@ export function upsertFirebaseUser(params: {
     }
 
     if (!isBootstrappedAdmin) {
-      const hasTutorApp = store.tutorApplications.some((a) => a.userId === user!.id)
-      const hasTutorProfile = store.tutorProfiles.some((t) => t.userId === user!.id)
+      const hasTutorApp = store.tutorApplications.some((a) => matchesUserId(a.userId, user!))
+      const hasTutorProfile = store.tutorProfiles.some((t) => matchesUserId(t.userId, user!))
       const isExistingTutor = user.roles.includes('tutor') || hasTutorApp || hasTutorProfile
 
       if (params.intendedRole === 'tutor' && !isExistingTutor) {
@@ -2377,10 +2563,10 @@ export function upsertFirebaseUser(params: {
     }
 
     user.firebaseUid = params.uid
-    if (isBootstrappedAdmin || resolvedEmailVerified) {
+    if (params.emailVerified === false) {
+      user.emailVerified = false
+    } else if (resolvedEmailVerified) {
       user.emailVerified = true
-    } else if (params.emailVerified === false) {
-      user.emailVerified = Boolean(user.emailVerified)
     }
     user.accountStatus = user.isSuspended
       ? 'suspended'
@@ -2395,12 +2581,16 @@ export function upsertFirebaseUser(params: {
     if (params.phone?.trim() && !user.phone) {
       user.phone = params.phone.trim()
     }
-    if (isBootstrappedAdmin && !user.roles.includes('admin')) {
-      user.roles = [...user.roles, 'admin']
-      user.activeRole = 'admin'
+    if (isBootstrappedAdmin) {
+      user.roles = Array.from(new Set<AppRole>([...user.roles.filter((r) => r !== 'student'), 'admin']))
+      if (user.activeRole === 'student' || !user.roles.includes(user.activeRole)) {
+        user.activeRole = 'admin'
+      }
     } else if (!user.roles.includes('admin')) {
-      const hasVerifiedProfile = store.tutorProfiles.some((t) => t.userId === user!.id && t.verified && !t.suspended)
-      const userApp = getTutorApplicationForUser(user!.id)
+      const hasVerifiedProfile = store.tutorProfiles.some(
+        (t) => matchesUserId(t.userId, user!) && t.verified && !t.suspended,
+      )
+      const userApp = getTutorApplicationForUser(user!.id, user!.firebaseUid)
       const hasApprovedApp = userApp?.status === 'approved'
       if (user.roles.includes('tutor') || hasVerifiedProfile || hasApprovedApp) {
         user.roles = ['tutor']
@@ -2415,8 +2605,18 @@ export function upsertFirebaseUser(params: {
   const existingAdmin = isBootstrappedAdmin ? store.users.find((u) => u.id === 'user-admin-01') : undefined
   if (existingAdmin) {
     existingAdmin.firebaseUid = params.uid
-    existingAdmin.emailVerified = true
-    existingAdmin.accountStatus = 'active'
+    existingAdmin.emailVerified = params.emailVerified === false ? false : resolvedEmailVerified
+    existingAdmin.roles = Array.from(
+      new Set<AppRole>([...existingAdmin.roles.filter((r) => r !== 'student'), 'admin']),
+    )
+    if (existingAdmin.activeRole === 'student' || !existingAdmin.roles.includes(existingAdmin.activeRole)) {
+      existingAdmin.activeRole = 'admin'
+    }
+    existingAdmin.accountStatus = existingAdmin.isSuspended
+      ? 'suspended'
+      : existingAdmin.emailVerified
+        ? 'active'
+        : 'pending_verification'
     existingAdmin.updatedAt = new Date().toISOString()
     persistStore()
     return existingAdmin
@@ -2497,29 +2697,45 @@ export function upsertFirebaseUser(params: {
 export function hydrateStoreFromFirestore(params: {
   payload: Record<string, unknown>
   user: User | null
+  trustedServerSync?: boolean
 }): void {
   const store = getStore()
   const p = params.payload
+  const isTrusted = Boolean(params.trustedServerSync)
+  const isVerifiedAdmin = Boolean(params.user && isAdminUser(params.user))
 
-  if (Array.isArray(p.courses)) {
+  // Public/global arrays are ONLY accepted from server-verified Firestore REST reads or verified admin
+  if ((isTrusted || isVerifiedAdmin) && Array.isArray(p.courses)) {
     const incomingCourses = p.courses as Partial<Course>[]
-    const safeCourses = params.user?.roles.includes('admin')
+    const safeCourses = isVerifiedAdmin
       ? incomingCourses
       : incomingCourses.filter(
-          (c) => c.status === 'published' || (params.user && c.tutorId === params.user.id),
+          (c) => c.status === 'published' || (params.user && matchesUserId(c.tutorId, params.user)),
         )
     mergeRecordsById(store.courses, safeCourses)
+  } else if (params.user && Array.isArray(p.courses)) {
+    // Authenticated non-admin untrusted payload: only allow updating own non-published draft courses
+    const ownDraftCourses = (p.courses as Partial<Course>[]).filter(
+      (c) => matchesUserId(c.tutorId, params.user) && (c.status === 'draft' || c.status === 'pending_review'),
+    )
+    mergeRecordsById(store.courses, ownDraftCourses)
   }
 
-  if (Array.isArray(p.tutorProfiles)) {
+  if ((isTrusted || isVerifiedAdmin) && Array.isArray(p.tutorProfiles)) {
     for (const raw of p.tutorProfiles as Partial<TutorProfile>[]) {
       if (!raw.userId || LEGACY_DEMO_ID_SET.has(raw.userId)) continue
       const isPublic = raw.verified === true && raw.suspended === false
-      const isOwnerOrAdmin = params.user && (params.user.roles.includes('admin') || raw.userId === params.user.id)
+      const isOwnerOrAdmin = params.user && (isVerifiedAdmin || matchesUserId(raw.userId, params.user))
       if (!isPublic && !isOwnerOrAdmin) continue
       const idx = store.tutorProfiles.findIndex((t) => t.userId === raw.userId)
       if (idx >= 0) {
-        store.tutorProfiles[idx] = { ...store.tutorProfiles[idx], ...raw }
+        const current = store.tutorProfiles[idx]
+        store.tutorProfiles[idx] = {
+          ...current,
+          ...raw,
+          // Never allow client sync to override existing suspension unless verified admin
+          suspended: isVerifiedAdmin ? Boolean(raw.suspended) : current.suspended || Boolean(raw.suspended),
+        }
       } else {
         store.tutorProfiles.push({
           userId: raw.userId,
@@ -2543,21 +2759,21 @@ export function hydrateStoreFromFirestore(params: {
     }
   }
 
-  if (Array.isArray(p.tutorReviews)) {
+  if ((isTrusted || isVerifiedAdmin) && Array.isArray(p.tutorReviews)) {
     const revs = (p.tutorReviews as Partial<TutorReview>[]).filter(
-      (r) => r.isHidden === false || params.user?.roles.includes('admin'),
+      (r) => r.isHidden === false || isVerifiedAdmin,
     )
     mergeRecordsById(store.tutorReviews, revs)
   }
 
-  if (Array.isArray(p.certificates)) {
+  if ((isTrusted || isVerifiedAdmin) && Array.isArray(p.certificates)) {
     const certs = (p.certificates as Partial<Certificate>[]).filter(
-      (c) => c.isRevoked === false || params.user?.roles.includes('admin'),
+      (c) => c.isRevoked === false || isVerifiedAdmin,
     )
     mergeRecordsById(store.certificates, certs)
   }
 
-  if (p.settings && typeof p.settings === 'object') {
+  if ((isTrusted || isVerifiedAdmin) && p.settings && typeof p.settings === 'object') {
     const s = p.settings as Record<string, unknown>
     if (typeof s.defaultPlatformCommissionPercent === 'number') {
       store.settings.defaultPlatformCommissionPercent = s.defaultPlatformCommissionPercent
@@ -2580,8 +2796,9 @@ export function hydrateStoreFromFirestore(params: {
   }
 
   if (params.user) {
-    const isAdmin = params.user.roles.includes('admin')
+    const isAdmin = isVerifiedAdmin
     const uid = params.user.id
+    const uidSetForSync = getUserIdsSet(params.user)
 
     // Sync directory users for admin views without overwriting password hashes
     if (isAdmin && Array.isArray(p.users)) {
@@ -2590,19 +2807,30 @@ export function hydrateStoreFromFirestore(params: {
         if (!targetId || LEGACY_DEMO_ID_SET.has(targetId) || targetId === 'user-admin-01') continue
         const existing = store.users.find((u) => u.id === targetId || u.firebaseUid === targetId)
         if (existing) {
-          if (Array.isArray(rawUser.roles) && rawUser.roles.length > 0) existing.roles = rawUser.roles
-          if (rawUser.activeRole) existing.activeRole = rawUser.activeRole
+          if (Array.isArray(rawUser.roles) && rawUser.roles.length > 0) {
+            existing.roles = rawUser.roles.filter((r) => r !== 'admin') as AppRole[]
+            if (existing.roles.length === 0) existing.roles = ['student']
+          }
+          if (rawUser.activeRole && existing.roles.includes(rawUser.activeRole)) {
+            existing.activeRole = rawUser.activeRole
+          }
           if (typeof rawUser.isSuspended === 'boolean') existing.isSuspended = rawUser.isSuspended
           if (rawUser.fullName) existing.fullName = rawUser.fullName
         } else if (rawUser.fullName) {
+          const safeRoles = Array.isArray(rawUser.roles)
+            ? (rawUser.roles.filter((r) => r !== 'admin') as AppRole[])
+            : (['student'] as AppRole[])
           store.users.push({
             id: targetId,
             firebaseUid: rawUser.uid || targetId,
             email: rawUser.email || `${targetId}@nexus.user`,
             fullName: rawUser.fullName,
-            roles: Array.isArray(rawUser.roles) && rawUser.roles.length > 0 ? rawUser.roles : ['student'],
-            activeRole: rawUser.activeRole || 'student',
-            emailVerified: true,
+            roles: safeRoles.length > 0 ? safeRoles : ['student'],
+            activeRole:
+              rawUser.activeRole && safeRoles.includes(rawUser.activeRole)
+                ? rawUser.activeRole
+                : safeRoles[0] || 'student',
+            emailVerified: rawUser.emailVerified !== false,
             isSuspended: Boolean(rawUser.isSuspended),
             createdAt: rawUser.createdAt || new Date().toISOString(),
           })
@@ -2612,21 +2840,39 @@ export function hydrateStoreFromFirestore(params: {
 
     if (p.userPublic && typeof p.userPublic === 'object') {
       const pub = p.userPublic as Partial<User>
-      if (Array.isArray(pub.roles) && pub.roles.length > 0) {
-        const mergedRoles = Array.from(new Set([...params.user.roles, ...pub.roles]))
-        params.user.roles = mergedRoles
+      if (isTrusted && Array.isArray(pub.roles) && pub.roles.length > 0) {
+        const safeIncomingRoles = pub.roles.filter(
+          (r) => r !== 'admin' || isAdmin || params.user!.email.toLowerCase() === 'nexustech8601@gmail.com',
+        ) as AppRole[]
+        if (safeIncomingRoles.length > 0) {
+          params.user.roles = Array.from(new Set<AppRole>([...params.user.roles, ...safeIncomingRoles]))
+        }
+      } else if (Array.isArray(pub.roles) && pub.roles.length > 0) {
+        // Untrusted client payload: NEVER add 'admin' or elevate pure student without existing tutor record
+        const hasTutorEvidence =
+          params.user.roles.includes('tutor') ||
+          store.tutorApplications.some((a) => uidSetForSync.has(a.userId)) ||
+          store.tutorProfiles.some((t) => uidSetForSync.has(t.userId))
+        if (hasTutorEvidence && pub.roles.includes('tutor') && !params.user.roles.includes('admin')) {
+          params.user.roles = Array.from(new Set<AppRole>([...params.user.roles, 'tutor']))
+        }
       }
       if (pub.activeRole && params.user.roles.includes(pub.activeRole)) {
-        params.user.activeRole = pub.activeRole
+        if (!params.user.roles.includes('admin') || pub.activeRole !== 'student') {
+          params.user.activeRole = pub.activeRole
+        }
       }
       if (typeof pub.isSuspended === 'boolean') {
-        params.user.isSuspended = pub.isSuspended
+        // Suspended status can only move false -> true unless server-verified or admin
+        if (pub.isSuspended || isTrusted || isAdmin) {
+          params.user.isSuspended = pub.isSuspended
+        }
       }
       if (typeof pub.fullName === 'string' && pub.fullName.trim()) {
         params.user.fullName = pub.fullName.trim()
       }
-      if (typeof pub.emailVerified === 'boolean') {
-        params.user.emailVerified = Boolean(params.user.emailVerified || pub.emailVerified)
+      if (isTrusted && typeof pub.emailVerified === 'boolean') {
+        params.user.emailVerified = Boolean(params.user.emailVerified && pub.emailVerified !== false)
       }
       params.user.accountStatus = params.user.isSuspended
         ? 'suspended'
@@ -2647,10 +2893,10 @@ export function hydrateStoreFromFirestore(params: {
       if (typeof priv.phone === 'string' && priv.phone.trim()) {
         params.user.phone = priv.phone.trim()
       }
-      const sp = store.studentProfiles.find((s) => s.userId === uid)
+      const sp = store.studentProfiles.find((s) => uidSetForSync.has(s.userId))
       if (priv.intendedRole === 'tutor' && !isAdmin && !params.user.roles.includes('admin')) {
         if (sp) {
-          store.studentProfiles = store.studentProfiles.filter((s) => s.userId !== uid)
+          store.studentProfiles = store.studentProfiles.filter((s) => !uidSetForSync.has(s.userId))
         }
       } else if (sp) {
         if (priv.educationLevel) sp.educationLevel = priv.educationLevel
@@ -2694,12 +2940,14 @@ export function hydrateStoreFromFirestore(params: {
       }
     }
 
-    const uidSetForSync = new Set([uid, ...(params.user.firebaseUid ? [params.user.firebaseUid] : [])])
-
     if (Array.isArray(p.tutorApplications)) {
-      const apps = (p.tutorApplications as Partial<TutorApplication>[]).filter(
-        (a) => isAdmin || (a.userId ? uidSetForSync.has(a.userId) : false),
-      )
+      const apps = (p.tutorApplications as Partial<TutorApplication>[]).filter((a) => {
+        if (isAdmin) return true
+        if (!a.userId || !uidSetForSync.has(a.userId)) return false
+        if (isTrusted) return true
+        // Untrusted client cannot self-approve or forge verification checkboxes
+        return a.status !== 'approved' && !a.identityVerified && !a.qualificationsVerified
+      })
       for (const rawApp of apps) {
         if (!rawApp.id || typeof rawApp.id !== 'string' || LEGACY_DEMO_ID_SET.has(rawApp.id)) continue
         const existingIdx = store.tutorApplications.findIndex((a) => a.id === rawApp.id)
@@ -2709,9 +2957,27 @@ export function hydrateStoreFromFirestore(params: {
           // Never let a stale Firestore 'draft' downgrade an already submitted or reviewed application
           const isStaleDraftOverAdvanced =
             incomingStatus === 'draft' && current.status !== 'draft'
+          const sanitizedIncoming: Partial<TutorApplication> =
+            isAdmin || isTrusted
+              ? rawApp
+              : {
+                  ...rawApp,
+                  status:
+                    current.status === 'approved'
+                      ? 'approved'
+                      : rawApp.status === 'submitted' || rawApp.status === 'draft'
+                        ? rawApp.status
+                        : current.status,
+                  identityVerified: current.identityVerified,
+                  qualificationsVerified: current.qualificationsVerified,
+                  safeguardingVerified: current.safeguardingVerified,
+                  reviewerId: current.reviewerId,
+                  reviewerNotes: current.reviewerNotes,
+                  decisionHistory: current.decisionHistory,
+                }
           store.tutorApplications[existingIdx] = isStaleDraftOverAdvanced
             ? current
-            : { ...current, ...rawApp }
+            : { ...current, ...sanitizedIncoming }
         } else {
           store.tutorApplications.push({
             documents: [],
@@ -2732,6 +2998,14 @@ export function hydrateStoreFromFirestore(params: {
             email: params.user.email,
             createdAt: new Date().toISOString(),
             ...rawApp,
+            ...(!isAdmin && !isTrusted
+              ? {
+                  status: rawApp.status === 'submitted' ? 'submitted' : 'draft',
+                  identityVerified: false,
+                  qualificationsVerified: false,
+                  safeguardingVerified: false,
+                }
+              : {}),
           } as TutorApplication)
         }
       }
@@ -2766,14 +3040,14 @@ export function hydrateStoreFromFirestore(params: {
 
     // Keep tutor identity intact (never demote a tutor into a student portal user);
     // actual Tutor Portal unlock is strictly enforced by isVerifiedTutorAccount().
-    const uidSet = new Set([uid, ...(params.user.firebaseUid ? [params.user.firebaseUid] : [])])
     const hasVerifiedTutorProfile = store.tutorProfiles.some(
-      (t) => uidSet.has(t.userId) && t.verified && !t.suspended,
+      (t) => uidSetForSync.has(t.userId) && t.verified && !t.suspended,
     )
     const userApp = getTutorApplicationForUser(uid, params.user.firebaseUid)
     const hasApprovedApplication = userApp?.status === 'approved'
     if (
       !isAdmin &&
+      !params.user.roles.includes('admin') &&
       (hasVerifiedTutorProfile ||
         hasApprovedApplication ||
         params.user.roles.includes('tutor') ||
@@ -2781,7 +3055,7 @@ export function hydrateStoreFromFirestore(params: {
     ) {
       params.user.roles = ['tutor']
       params.user.activeRole = 'tutor'
-      if (hasApprovedApplication && userApp && !store.tutorProfiles.some((t) => uidSet.has(t.userId))) {
+      if (hasApprovedApplication && userApp && !store.tutorProfiles.some((t) => uidSetForSync.has(t.userId))) {
         const baseSlug =
           userApp.fullLegalName
             .toLowerCase()
@@ -2793,7 +3067,7 @@ export function hydrateStoreFromFirestore(params: {
           name: userApp.fullLegalName || params.user.fullName || 'Verified Tutor',
           title: `${userApp.subjects[0] || 'Subject'} Educator`,
           verified: true,
-          suspended: false,
+          suspended: params.user.isSuspended,
           subjects: userApp.subjects.length ? userApp.subjects : ['Mathematics'],
           levels: userApp.levels.length ? userApp.levels : ['Senior School'],
           bio: userApp.qualificationsSummary || 'Verified educator on Nexus E-Learning.',
@@ -2811,68 +3085,89 @@ export function hydrateStoreFromFirestore(params: {
       }
     }
 
-    if (Array.isArray(p.enrollments)) {
-      const enrs = (p.enrollments as Partial<Enrollment>[]).filter(
-        (e) => isAdmin || e.studentId === uid,
+    if (params.user.roles.includes('admin')) {
+      params.user.roles = Array.from(
+        new Set<AppRole>([...params.user.roles.filter((r) => r !== 'student'), 'admin']),
       )
-      mergeRecordsById(store.enrollments, enrs)
+      if (params.user.activeRole === 'student') {
+        params.user.activeRole = 'admin'
+      }
     }
-    if (Array.isArray(p.payments)) {
-      const pays = (p.payments as Partial<PaymentTransaction>[]).filter(
-        (tx) => isAdmin || tx.studentId === uid,
-      )
-      mergeRecordsById(store.paymentTransactions, pays)
-    }
-    if (Array.isArray(p.commissionAgreements)) {
-      const ags = (p.commissionAgreements as Partial<CommissionAgreement>[]).filter(
-        (a) => isAdmin || a.tutorId === uid,
-      )
-      mergeRecordsById(store.commissionAgreements, ags)
-    }
-    if (Array.isArray(p.tutorEarnings)) {
-      const earnings = (p.tutorEarnings as { id: string; tutorId?: string }[]).filter(
-        (e) => isAdmin || e.tutorId === uid,
-      )
-      mergeRecordsById(store.tutorEarnings, earnings)
-    }
-    if (Array.isArray(p.liveClasses)) {
-      mergeRecordsById(store.liveClasses, p.liveClasses as Partial<LiveClass>[])
-    }
-    if (Array.isArray(p.assessments)) {
-      mergeRecordsById(store.assessments, p.assessments as Partial<Assessment>[])
-    }
-    if (Array.isArray(p.assessmentAttempts)) {
-      const atts = (p.assessmentAttempts as Partial<AssessmentAttempt>[]).filter(
-        (a) => isAdmin || a.studentId === uid,
-      )
-      mergeRecordsById(store.assessmentAttempts, atts)
-    }
-    if (Array.isArray(p.courseQuestions)) {
-      mergeRecordsById(store.courseQuestions, p.courseQuestions as Partial<CourseQuestion>[])
-    }
-    if (Array.isArray(p.conversations)) {
-      mergeRecordsById(
-        store.conversations,
-        (p.conversations as { id: string; participantIds?: string[] }[]).filter(
-          (c) => isAdmin || (Array.isArray(c.participantIds) && c.participantIds.includes(uid)),
-        ),
-      )
-    }
-    if (Array.isArray(p.notifications)) {
-      mergeRecordsById(
-        store.notifications,
-        (p.notifications as { id: string; userId?: string }[]).filter(
-          (n) => isAdmin || n.userId === uid,
-        ),
-      )
-    }
-    if (Array.isArray(p.complaints)) {
-      mergeRecordsById(
-        store.complaints,
-        (p.complaints as { id: string; reporterId?: string }[]).filter(
-          (c) => isAdmin || c.reporterId === uid,
-        ),
-      )
+
+    // Financial & authoritative records ONLY from trusted Firestore REST sync or verified admin
+    if (isTrusted || isAdmin) {
+      if (Array.isArray(p.enrollments)) {
+        const enrs = (p.enrollments as Partial<Enrollment>[]).filter(
+          (e) => isAdmin || (e.studentId && uidSetForSync.has(e.studentId)),
+        )
+        mergeRecordsById(store.enrollments, enrs)
+      }
+      if (Array.isArray(p.payments)) {
+        const pays = (p.payments as Partial<PaymentTransaction>[]).filter(
+          (tx) => isAdmin || (tx.studentId && uidSetForSync.has(tx.studentId)),
+        )
+        mergeRecordsById(store.paymentTransactions, pays)
+      }
+      if (Array.isArray(p.commissionAgreements)) {
+        const ags = (p.commissionAgreements as Partial<CommissionAgreement>[]).filter(
+          (a) => isAdmin || (a.tutorId && uidSetForSync.has(a.tutorId)),
+        )
+        mergeRecordsById(store.commissionAgreements, ags)
+      }
+      if (Array.isArray(p.tutorEarnings)) {
+        const earnings = (p.tutorEarnings as { id: string; tutorId?: string }[]).filter(
+          (e) => isAdmin || (e.tutorId && uidSetForSync.has(e.tutorId)),
+        )
+        mergeRecordsById(store.tutorEarnings, earnings)
+      }
+      if (Array.isArray(p.liveClasses)) {
+        const classes = (p.liveClasses as Partial<LiveClass>[]).filter(
+          (lc) => isAdmin || (lc.tutorId && uidSetForSync.has(lc.tutorId)),
+        )
+        mergeRecordsById(store.liveClasses, classes)
+      }
+      if (Array.isArray(p.assessments)) {
+        const assessments = (p.assessments as Partial<Assessment>[]).filter(
+          (a) => isAdmin || (a.tutorId && uidSetForSync.has(a.tutorId)),
+        )
+        mergeRecordsById(store.assessments, assessments)
+      }
+      if (Array.isArray(p.assessmentAttempts)) {
+        const atts = (p.assessmentAttempts as Partial<AssessmentAttempt>[]).filter(
+          (a) => isAdmin || (a.studentId && uidSetForSync.has(a.studentId)),
+        )
+        mergeRecordsById(store.assessmentAttempts, atts)
+      }
+      if (Array.isArray(p.courseQuestions)) {
+        const qs = (p.courseQuestions as Partial<CourseQuestion>[]).filter(
+          (q) => isAdmin || (q.studentId && uidSetForSync.has(q.studentId)),
+        )
+        mergeRecordsById(store.courseQuestions, qs)
+      }
+      if (Array.isArray(p.conversations)) {
+        mergeRecordsById(
+          store.conversations,
+          (p.conversations as { id: string; participantIds?: string[] }[]).filter(
+            (c) => isAdmin || (Array.isArray(c.participantIds) && c.participantIds.some((pid) => uidSetForSync.has(pid))),
+          ),
+        )
+      }
+      if (Array.isArray(p.notifications)) {
+        mergeRecordsById(
+          store.notifications,
+          (p.notifications as { id: string; userId?: string }[]).filter(
+            (n) => isAdmin || (n.userId && uidSetForSync.has(n.userId)),
+          ),
+        )
+      }
+      if (Array.isArray(p.complaints)) {
+        mergeRecordsById(
+          store.complaints,
+          (p.complaints as { id: string; reporterId?: string }[]).filter(
+            (c) => isAdmin || (c.reporterId && uidSetForSync.has(c.reporterId)),
+          ),
+        )
+      }
     }
   }
 

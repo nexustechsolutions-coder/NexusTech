@@ -12,7 +12,13 @@ import path from 'node:path'
 import { GET as exportGet } from '@/app/api/sync/export/route'
 import { POST as hydratePost } from '@/app/api/sync/hydrate/route'
 import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
+import { POST as assessmentPost } from '@/app/api/tutor/assessments/route'
 import { PATCH as tutorCoursePatch, POST as tutorCoursePost } from '@/app/api/tutor/courses/route'
+import { POST as markingPost } from '@/app/api/tutor/marking/route'
+import { POST as messagesPost } from '@/app/api/messages/route'
+import { POST as questionsPost } from '@/app/api/student/questions/route'
+import { POST as reviewPost } from '@/app/api/student/reviews/route'
+import { searchCourses, searchTutors } from '@/lib/catalog'
 import { calculateCommission } from '@/lib/finance/commission'
 import {
   getRawSessionToken,
@@ -844,7 +850,8 @@ describe('Nexus E-Learning Critical Workflows', () => {
     })
     assert.deepEqual(coldUser.roles, ['student'])
 
-    const hydrateReq = makeAuthedRequest('http://localhost:3000/api/sync/hydrate', coldUser.id, 'student', {
+    // Unsigned untrusted HTTP /api/sync/hydrate payload attempting to assert verified tutor / approved application / commission MUST fail closed (403)
+    const forgedHydrateReq = makeAuthedRequest('http://localhost:3000/api/sync/hydrate', coldUser.id, 'student', {
       userPublic: {
         uid: 'fb-tutor-uid-99',
         roles: ['student', 'tutor'],
@@ -854,6 +861,31 @@ describe('Nexus E-Learning Critical Workflows', () => {
       tutorProfiles: exported.tutorProfiles,
       tutorApplications: exported.tutorApplications,
       commissionAgreements: exported.commissionAgreements,
+    })
+    const forgedHydrateRes = await hydratePost(forgedHydrateReq)
+    assert.equal(forgedHydrateRes.status, 403)
+
+    // Authoritative server-side Firestore REST sync reconstructs verified tutor state, strips legacy 'student' role, and updates cookie
+    hydrateStoreFromFirestore({
+      user: coldUser,
+      trustedServerSync: true,
+      payload: {
+        userPublic: {
+          uid: 'fb-tutor-uid-99',
+          roles: ['student', 'tutor'],
+          activeRole: 'student',
+          isSuspended: false,
+        },
+        tutorProfiles: exported.tutorProfiles,
+        tutorApplications: exported.tutorApplications,
+        commissionAgreements: exported.commissionAgreements,
+      },
+    })
+    assert.deepEqual(coldUser.roles, ['tutor'])
+    assert.equal(coldUser.activeRole, 'tutor')
+
+    const hydrateReq = makeAuthedRequest('http://localhost:3000/api/sync/hydrate', coldUser.id, 'tutor', {
+      syncPublicCatalog: true,
     })
     const hydrateRes = await hydratePost(hydrateReq)
     assert.equal(hydrateRes.status, 200)
@@ -1016,9 +1048,10 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(coldStore.tutorApplications.filter((a) => a.userId === 'fb-daniel-uid-77').length, 1)
     assert.equal(coldStore.tutorApplications.find((a) => a.userId === 'fb-daniel-uid-77')?.teachingType, 'Languages')
 
-    // Step 4: Hydrating an approved tutor even when userPublic still reports ['student'] promotes activeRole to 'tutor'
+    // Step 4: Server-trusted Firestore hydration restores approved tutor even when userPublic still reports ['student']
     hydrateStoreFromFirestore({
       user: linkedUser,
+      trustedServerSync: true,
       payload: {
         userPublic: {
           uid: 'fb-daniel-uid-77',
@@ -1722,6 +1755,7 @@ describe('Nexus E-Learning Critical Workflows', () => {
     const coldApp = getTutorApplicationForUser(coldTutor.id)!
     hydrateStoreFromFirestore({
       user: coldTutor,
+      trustedServerSync: true,
       payload: {
         userPublic: {
           uid: 'fb-cold-verified-1',
@@ -2204,5 +2238,341 @@ describe('Nexus E-Learning Critical Workflows', () => {
     )
     assert.equal(outsiderRes.status, 403)
   })
+
+  it('32. Admin requires emailVerified === true and /api/sync/hydrate blocks all client role/financial escalation attempts', async () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+    admin.emailVerified = false
+    admin.accountStatus = 'pending_verification'
+
+    assert.equal(isEmailVerifiedOrAdmin(admin), false)
+    const unverifiedAdminRes = await adminPost(
+      makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+        action: 'create_payout_batch',
+      }),
+    )
+    assert.equal(unverifiedAdminRes.status, 403)
+
+    const student = upsertFirebaseUser({
+      uid: 'fb-escalation-tester-1',
+      email: 'escalation.tester@example.com',
+      fullName: 'Escalation Tester',
+      emailVerified: true,
+    })
+
+    const escalationPayloads: Record<string, unknown>[] = [
+      { userPublic: { uid: student.id, roles: ['admin'], activeRole: 'admin' } },
+      { userPublic: { uid: student.id, roles: ['tutor'], activeRole: 'tutor' } },
+      { settings: { maintenanceMode: true } },
+      { users: [{ id: 'fake-user', fullName: 'Fake', roles: ['admin'] }] },
+      { enrollments: [{ id: 'enr-fake', studentId: student.id, courseId: 'c-1', status: 'active' }] },
+      { payments: [{ id: 'pay-fake', studentId: student.id, status: 'succeeded' }] },
+      { certificates: [{ id: 'cert-fake', studentId: student.id, isRevoked: false }] },
+      { tutorProfiles: [{ userId: student.id, verified: true, suspended: false }] },
+      { tutorApplications: [{ id: 'app-fake', userId: student.id, status: 'approved', identityVerified: true }] },
+    ]
+
+    for (const badPayload of escalationPayloads) {
+      const res = await hydratePost(
+        makeAuthedRequest('http://localhost:3000/api/sync/hydrate', student.id, 'student', badPayload),
+      )
+      assert.equal(res.status, 403)
+    }
+
+    // Unauthenticated catalog array injection is rejected (403)
+    const anonInjectRes = await hydratePost(
+      new NextRequest('http://localhost:3000/api/sync/hydrate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courses: [{ id: 'c-evil', title: 'Evil' }] }),
+      }),
+    )
+    assert.equal(anonInjectRes.status, 403)
+  })
+
+  it('33. Tutor verification state machine, synchronized suspension + catalog hiding, and cross-user IDOR protections hold', async () => {
+    const store = resetStoreForTests()
+    const admin = getSeededAdmin(store)
+
+    // 1. State machine enforces mandatory verification checks and notes & records decisionHistory
+    const applicant = registerAccount({
+      fullName: 'State Machine Tutor',
+      email: 'state.tutor@example.com',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    const draftApp = upsertTutorApplication(applicant.id, {
+      fullLegalName: 'State Machine Tutor',
+      email: applicant.email,
+      phone: '+254712345679',
+      residentialAddress: 'Nairobi',
+      idNumber: '28765439',
+      teachingType: 'Academic School',
+      teachesMinors: true,
+      experienceYears: 5,
+      qualificationsSummary: 'BEd Physics',
+      referencesSummary: 'Principal Kamau',
+      subjects: ['Physics'],
+      levels: ['Senior School'],
+      submitNow: false,
+    })
+
+    // Cannot approve directly from draft
+    assert.throws(
+      () =>
+        reviewTutorApplication({
+          applicationId: draftApp.id,
+          admin,
+          status: 'approved',
+          reviewerNotes: 'Try skip',
+          identityVerified: true,
+          qualificationsVerified: true,
+          safeguardingVerified: true,
+        }),
+      /must be submitted/i,
+    )
+
+    // Submit application
+    upsertTutorApplication(applicant.id, {
+      fullLegalName: 'State Machine Tutor',
+      email: applicant.email,
+      phone: '+254712345679',
+      residentialAddress: 'Nairobi',
+      idNumber: '28765439',
+      teachingType: 'Academic School',
+      teachesMinors: true,
+      experienceYears: 5,
+      qualificationsSummary: 'BEd Physics',
+      referencesSummary: 'Principal Kamau',
+      subjects: ['Physics'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+
+    // Cannot request info or reject without notes
+    assert.throws(
+      () =>
+        reviewTutorApplication({
+          applicationId: draftApp.id,
+          admin,
+          status: 'info_required',
+          reviewerNotes: '   ',
+          identityVerified: true,
+          qualificationsVerified: false,
+          safeguardingVerified: false,
+        }),
+      /reviewer notes/i,
+    )
+
+    // Cannot approve with incomplete verification checks
+    assert.throws(
+      () =>
+        reviewTutorApplication({
+          applicationId: draftApp.id,
+          admin,
+          status: 'approved',
+          reviewerNotes: 'Missing safeguarding check',
+          identityVerified: true,
+          qualificationsVerified: true,
+          safeguardingVerified: false,
+        }),
+      /Safeguarding clearance/i,
+    )
+
+    // Move submitted -> info_required (with notes) -> resubmit -> approved with decisionHistory audit trail
+    const infoApp = reviewTutorApplication({
+      applicationId: draftApp.id,
+      admin,
+      status: 'info_required',
+      reviewerNotes: 'Please confirm safeguarding certificate.',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: false,
+    })
+    assert.equal(infoApp.decisionHistory?.length, 1)
+    assert.equal(infoApp.decisionHistory?.[0]?.newStatus, 'info_required')
+
+    upsertTutorApplication(applicant.id, {
+      fullLegalName: 'State Machine Tutor',
+      email: applicant.email,
+      phone: '+254712345679',
+      residentialAddress: 'Nairobi',
+      idNumber: '28765439',
+      teachingType: 'Academic School',
+      teachesMinors: true,
+      experienceYears: 5,
+      qualificationsSummary: 'BEd Physics + Safeguarding Cert',
+      referencesSummary: 'Principal Kamau',
+      subjects: ['Physics'],
+      levels: ['Senior School'],
+      submitNow: true,
+    })
+
+    const approvedApp = reviewTutorApplication({
+      applicationId: draftApp.id,
+      admin,
+      status: 'approved',
+      reviewerNotes: 'All credentials and safeguarding verified.',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+      initialPlatformPercent: 20,
+    })
+    assert.equal(approvedApp.status, 'approved')
+    assert.equal(approvedApp.decisionHistory?.length, 2)
+    assert.equal(approvedApp.decisionHistory?.[0]?.previousStatus, 'submitted')
+    assert.equal(approvedApp.decisionHistory?.[0]?.newStatus, 'approved')
+    assert.equal(approvedApp.decisionHistory?.[1]?.newStatus, 'info_required')
+
+    // 2. Live course setup + IDOR checks across tutor, marking, questions, messages, and reviews
+    const { tutor, course } = setupLiveTutorAndCourse(store)
+    const outsiderTutor = applicant
+    const student = registerAccount({
+      fullName: 'Grace Learner',
+      email: 'grace.idor@example.com',
+      password: 'Password123!',
+    })
+    const outsiderStudent = registerAccount({
+      fullName: 'Outsider Learner',
+      email: 'outsider.idor@example.com',
+      password: 'Password123!',
+    })
+
+    const initPay = await initiateEnrollmentPayment({
+      student,
+      courseId: course.id,
+      planId: course.plans[0]!.id,
+      idempotencyKey: 'idem-idor-33',
+      channel: 'mpesa',
+    })
+    verifyAndCompletePayment({
+      paymentId: initPay.transaction.id,
+      actorId: student.id,
+      actorName: student.fullName,
+    })
+
+    const asm = createAssessment(tutor, {
+      courseId: course.id,
+      title: 'Calculus Quiz 1',
+      description: 'Short prose check',
+      instructions: 'Explain clearly',
+      topic: 'Limits',
+      kind: 'essay',
+      totalMarks: 10,
+      passMark: 5,
+      isTimed: false,
+      maxAttempts: 1,
+      randomizeQuestions: false,
+      randomizeOptions: false,
+      allowLateSubmission: false,
+      showFeedbackAfterSubmit: true,
+      isPublished: true,
+      resultsPublished: false,
+      questions: [
+        {
+          topic: 'Limits',
+          kind: 'essay',
+          difficulty: 'beginner',
+          prompt: 'Define continuity at a point.',
+          options: [],
+          marks: 10,
+          aiGenerated: false,
+          tutorApproved: true,
+        },
+      ],
+    })
+    const att = startAssessmentAttempt(student, asm.id)
+    const sub = await submitAssessmentAttempt({
+      student,
+      attemptId: att.id,
+      answers: [{ questionId: asm.questionIds[0]!, textResponse: 'Limit equals value at point.' }],
+    })
+
+    // Outsider tutor cannot generate AI questions for another tutor's course or ai_assist another tutor's attempt
+    const idorGenRes = await assessmentPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/assessments', outsiderTutor.id, 'tutor', {
+        action: 'generate_ai',
+        courseId: course.id,
+        topic: 'Limits',
+        questionTypes: ['mcq'],
+        difficulty: 'beginner',
+        count: 1,
+      }),
+    )
+    assert.equal(idorGenRes.status, 403)
+
+    const idorAssistRes = await markingPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/marking', outsiderTutor.id, 'tutor', {
+        action: 'ai_assist',
+        attemptId: sub.id,
+        questionId: asm.questionIds[0]!,
+      }),
+    )
+    assert.equal(idorAssistRes.status, 403)
+
+    // Outsider student cannot resolve another student's question or DM a tutor without enrollment
+    const askRes = await questionsPost(
+      makeAuthedRequest('http://localhost:3000/api/student/questions', student.id, 'student', {
+        action: 'ask',
+        courseId: course.id,
+        title: 'Question on limits',
+        body: 'Can we use LHopital rule here?',
+      }),
+    )
+    assert.equal(askRes.status, 201)
+    const { question: askedQ } = (await askRes.json()) as { question: { id: string } }
+
+    const idorResolveRes = await questionsPost(
+      makeAuthedRequest('http://localhost:3000/api/student/questions', outsiderStudent.id, 'student', {
+        action: 'resolve',
+        questionId: askedQ.id,
+      }),
+    )
+    assert.equal(idorResolveRes.status, 403)
+
+    const idorMsgRes = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', outsiderStudent.id, 'student', {
+        action: 'start',
+        kind: 'student_tutor',
+        recipientId: tutor.id,
+        subject: 'Unsolicited DM',
+        body: 'Trying to message without enrollment.',
+      }),
+    )
+    assert.equal(idorMsgRes.status, 403)
+
+    // Student cannot post a review attributing a course to the wrong tutor
+    const badReviewRes = await reviewPost(
+      makeAuthedRequest('http://localhost:3000/api/student/reviews', student.id, 'student', {
+        tutorId: outsiderTutor.id,
+        courseId: course.id,
+        teachingQuality: 5,
+        clarity: 5,
+        responsiveness: 5,
+        organization: 5,
+        comment: 'Cross-attributed course review attempt.',
+      }),
+    )
+    assert.equal(badReviewRes.status, 400)
+
+    // 3. Synchronized account suspension hides tutor + published courses from public catalog
+    assert.ok(searchTutors({}).some((t) => t.id === tutor.id))
+    assert.ok(searchCourses({}).some((c) => c.id === course.id))
+
+    const suspendRes = await adminPost(
+      makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+        action: 'toggle_user_suspension',
+        userId: tutor.id,
+        suspended: true,
+      }),
+    )
+    assert.equal(suspendRes.status, 200)
+    assert.equal(store.users.find((u) => u.id === tutor.id)?.isSuspended, true)
+    assert.equal(store.tutorProfiles.find((t) => t.userId === tutor.id)?.suspended, true)
+    assert.equal(store.courses.find((c) => c.id === course.id)?.status, 'suspended')
+    assert.equal(searchTutors({}).some((t) => t.id === tutor.id), false)
+    assert.equal(searchCourses({}).some((c) => c.id === course.id), false)
+  })
 })
+
 

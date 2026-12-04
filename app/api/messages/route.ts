@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { isEmailVerifiedOrAdmin } from '@/lib/server/auth'
-import { getAuthenticatedUser, pushNotification } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  hasActiveEnrollment,
+  isAdminUser,
+  matchesUserId,
+  pushNotification,
+} from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 import type { AppRole } from '@/lib/types'
 
@@ -45,7 +51,33 @@ export async function POST(req: NextRequest) {
   const data = parsed.data
   if (data.action === 'start') {
     const admin = store.users.find((u) => u.roles.includes('admin'))
-    const targetId = data.recipientId || admin?.id || user.id
+    let targetId = admin?.id || user.id
+    if (data.kind === 'student_tutor') {
+      if (!data.recipientId) {
+        return NextResponse.json({ error: 'Recipient is required for student-tutor messages.' }, { status: 400 })
+      }
+      const recipient = store.users.find((u) => matchesUserId(data.recipientId, u))
+      const resolvedRecipientId = recipient?.id || data.recipientId
+      if (!isAdminUser(user)) {
+        const userEnrolledWithTutor = store.courses.some(
+          (c) =>
+            (c.tutorId === resolvedRecipientId || c.tutorId === data.recipientId) &&
+            hasActiveEnrollment(user.id, c.id),
+        )
+        const tutorTeachingStudent = store.courses.some(
+          (c) => matchesUserId(c.tutorId, user) && hasActiveEnrollment(resolvedRecipientId, c.id),
+        )
+        if (!userEnrolledWithTutor && !tutorTeachingStudent) {
+          return NextResponse.json(
+            { error: 'Direct messaging is limited to your active enrolled tutors or students.' },
+            { status: 403 },
+          )
+        }
+      }
+      targetId = resolvedRecipientId
+    } else if (data.recipientId && isAdminUser(user)) {
+      targetId = data.recipientId
+    }
     const conv = {
       id: `conv-${Date.now()}`,
       kind: data.kind,
@@ -64,7 +96,7 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     }
     store.conversations.unshift(conv)
-    if (targetId !== user.id) {
+    if (!matchesUserId(targetId, user)) {
       pushNotification({
         userId: targetId,
         category: 'message',
@@ -78,7 +110,7 @@ export async function POST(req: NextRequest) {
 
   const conv = store.conversations.find((c) => c.id === data.conversationId)
   if (!conv) return NextResponse.json({ error: 'Conversation not found.' }, { status: 404 })
-  if (!conv.participantIds.includes(user.id) && !user.roles.includes('admin')) {
+  if (!conv.participantIds.some((pid) => matchesUserId(pid, user)) && !isAdminUser(user)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

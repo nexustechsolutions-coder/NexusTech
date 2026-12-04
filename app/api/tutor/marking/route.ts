@@ -4,7 +4,9 @@ import { markProseAnswerWithAI } from '@/lib/integrations/ai'
 import { hasAnyRole } from '@/lib/server/auth'
 import {
   getAuthenticatedUser,
+  isAdminUser,
   isVerifiedTutorAccount,
+  matchesUserId,
   reviewMarkingAndOptionallyPublish,
 } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
@@ -47,6 +49,13 @@ export async function POST(req: NextRequest) {
       const answer = attempt?.answers.find((a) => a.questionId === parsed.data.questionId)
       if (!attempt || !question || !answer) {
         return NextResponse.json({ error: 'Submission or question not found.' }, { status: 404 })
+      }
+      const assessment = store.assessments.find((a) => a.id === attempt.assessmentId)
+      if (!assessment || !assessment.questionIds.includes(question.id)) {
+        return NextResponse.json({ error: 'Question does not belong to this assessment.' }, { status: 400 })
+      }
+      if (!matchesUserId(assessment.tutorId, user!) && !isAdminUser(user)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       }
       const suggestion = await markProseAnswerWithAI({
         questionPrompt: question.prompt,

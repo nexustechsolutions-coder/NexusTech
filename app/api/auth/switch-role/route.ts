@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSessionCookieHeader, sanitizeUser, signSessionToken } from '@/lib/server/auth'
-import { getAuthenticatedUser, switchUserActiveRole } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  isVerifiedTutorAccount,
+  switchUserActiveRole,
+} from '@/lib/server/domain'
 
 const schema = z.object({
   role: z.enum(['student', 'tutor', 'admin']),
@@ -26,6 +30,8 @@ export async function POST(req: NextRequest) {
       fullName: updated.fullName,
       phone: updated.phone,
       roles: updated.roles,
+      emailVerified: updated.emailVerified,
+      isVerifiedTutor: isVerifiedTutorAccount(updated),
     })
 
     const res = NextResponse.json({ user: sanitizeUser(updated) })

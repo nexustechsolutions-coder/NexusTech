@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { generateAssessmentQuestionsWithAI } from '@/lib/integrations/ai'
 import { checkRateLimit, hasAnyRole } from '@/lib/server/auth'
-import { createAssessment, getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import {
+  createAssessment,
+  getAuthenticatedUser,
+  isAdminUser,
+  isVerifiedTutorAccount,
+  matchesUserId,
+} from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
 
 const generateSchema = z.object({
@@ -83,6 +89,9 @@ export async function POST(req: NextRequest) {
       if (!parsed.success) return NextResponse.json({ error: 'Invalid AI generation parameters.' }, { status: 400 })
       const course = getStore().courses.find((c) => c.id === parsed.data.courseId)
       if (!course) return NextResponse.json({ error: 'Course not found.' }, { status: 404 })
+      if (!matchesUserId(course.tutorId, user!) && !isAdminUser(user)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
 
       const drafts = await generateAssessmentQuestionsWithAI({
         subject: course.subject,

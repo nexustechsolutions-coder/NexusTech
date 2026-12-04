@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { Award } from 'lucide-react'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentAchievementsPage() {
@@ -9,7 +9,8 @@ export default async function StudentAchievementsPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const earned = store.studentAchievements.filter((a) => a.studentId === user.id)
+  const userIds = getUserIdsSet(user)
+  const earned = store.studentAchievements.filter((a) => userIds.has(a.studentId))
   const allTokens = store.rewardTokens.filter((t) => t.isActive)
 
   return (

@@ -1,7 +1,9 @@
 import { formatDateShort } from '@/lib/format'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminAssessmentsPage() {
+  await requireAdminPage('/admin/assessments')
   const store = getStore()
 
   return (

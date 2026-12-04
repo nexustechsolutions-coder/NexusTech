@@ -72,6 +72,7 @@ export interface AuthSessionResult {
   isAdminEmail: boolean
   hasTutorApplication: boolean
   isVerifiedTutor: boolean
+  sessionChanged?: boolean
 }
 
 export interface EmailRegistrationResult {
@@ -407,7 +408,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         lastSyncedTokenRef.current = idToken
 
         const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
-        const isAdminOrVerified = isAdminEmail || fbUser.emailVerified
+        const isEmailVerified = fbUser.emailVerified === true
         const pendingProfile = pendingOverride ?? getPendingProfile(fbUser.uid)
 
         // Step 1: Read the user's authoritative Firestore profile and scoped tutor/student docs FIRST
@@ -517,7 +518,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           uid: fbUser.uid,
           user: {
             ...sessionData.user,
-            emailVerified: isAdminOrVerified,
+            emailVerified: isEmailVerified,
           },
           studentProfile: isTutorApplicantOrRole
             ? undefined
@@ -529,7 +530,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         clearPendingProfile(fbUser.uid)
         setProfileError(null)
 
-        if (!isAdminOrVerified) {
+        if (!isEmailVerified) {
           let unverifiedHasApp = Boolean(
             sessionData.hasTutorApplication ||
               effectiveIntendedRole === 'tutor' ||
@@ -543,8 +544,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 Authorization: `Bearer ${idToken}`,
               },
               body: JSON.stringify({
-                userPublic: scoped.userPublic,
-                userPrivate: scoped.userPrivate,
+                ...(scoped.userPublic?.fullName
+                  ? { userPublic: { fullName: scoped.userPublic.fullName } }
+                  : {}),
+                ...(scoped.userPrivate ? { userPrivate: scoped.userPrivate } : {}),
               }),
             }).catch(() => null)
             if (hydrateRes?.ok) {
@@ -562,9 +565,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               emailVerified: false,
               accountStatus: 'pending_verification',
             },
-            isAdminEmail: false,
+            isAdminEmail: sessionData.isAdminEmail,
             hasTutorApplication: unverifiedHasApp,
             isVerifiedTutor: false,
+            sessionChanged: false,
           }
           setResolvedSession(unverifiedSession)
           setAuthStatus('ready')
@@ -627,24 +631,25 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           (scoped.notifications && scoped.notifications.length > 0) ||
           (scoped.conversations && scoped.conversations.length > 0)
 
-        const hydratePayload =
-          exportPayload && hasNewerLocalTutorApp
+        const hydratePayload: Record<string, unknown> = {
+          syncFromFirestore: true,
+          ...(scoped.userPublic?.fullName ? { userPublic: { fullName: scoped.userPublic.fullName } } : {}),
+          ...(scoped.userPrivate ? { userPrivate: scoped.userPrivate } : {}),
+          ...(exportPayload && hasNewerLocalTutorApp
             ? {
-                ...scoped,
-                tutorApplications: [
-                  ...(scoped.tutorApplications || []).filter(
-                    (r) => !exportPayload.tutorApplications.some((l) => l.id === r.id),
-                  ),
-                  ...exportPayload.tutorApplications,
-                ],
+                tutorApplications: exportPayload.tutorApplications.filter(
+                  (a) => a.status !== 'approved' && !a.identityVerified && !a.qualificationsVerified,
+                ),
               }
-            : scoped
+            : {}),
+        }
 
-        // Step 4: Hydrate server store & re-issue authoritative session cookie before marking auth ready
+        // Step 4: Hydrate server store authoritatively from Firestore REST & re-issue session cookie
         let hydratedUser: User | undefined
         let hydratedHasTutorApplication: boolean | undefined
         let hydratedIsVerifiedTutor: boolean | undefined
-        if (hasScopedDocs) {
+        let hydratedSessionChanged = false
+        if (hasScopedDocs || isAdminEmail) {
           const hydrateRes = await fetch('/api/sync/hydrate', {
             method: 'POST',
             headers: {
@@ -658,6 +663,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               user?: User
               hasTutorApplication?: boolean
               isVerifiedTutor?: boolean
+              sessionChanged?: boolean
             }
             if (hydrateJson.user) hydratedUser = hydrateJson.user
             if (typeof hydrateJson.hasTutorApplication === 'boolean') {
@@ -665,6 +671,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             }
             if (typeof hydrateJson.isVerifiedTutor === 'boolean') {
               hydratedIsVerifiedTutor = hydrateJson.isVerifiedTutor
+            }
+            if (typeof hydrateJson.sessionChanged === 'boolean') {
+              hydratedSessionChanged = hydrateJson.sessionChanged
             }
           }
         } else if (exportPayload) {
@@ -687,6 +696,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               (scoped.tutorApplications && scoped.tutorApplications.length > 0),
           ),
           isVerifiedTutor,
+          sessionChanged: hydratedSessionChanged,
         }
         setResolvedSession(finalSession)
         setAuthStatus('ready')
@@ -709,24 +719,26 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       if (!fbUser || !fbUser.emailVerified) return null
       const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
       const idToken = await fbUser.getIdToken()
-      const scoped = await fetchUserScopedFromFirestore(fbUser.uid, isAdminEmail)
       const hydrateRes = await fetch('/api/sync/hydrate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify(scoped),
+        body: JSON.stringify({ syncFromFirestore: true }),
       })
       let updatedUser:
         | (User & { isVerifiedTutor?: boolean; hasTutorApplication?: boolean })
         | null = null
+      let sessionChanged = false
       if (hydrateRes.ok) {
         const hydrateJson = (await hydrateRes.json().catch(() => ({}))) as {
           user?: User
           isVerifiedTutor?: boolean
           hasTutorApplication?: boolean
+          sessionChanged?: boolean
         }
+        sessionChanged = Boolean(hydrateJson.sessionChanged)
         if (hydrateJson.user) {
           updatedUser = {
             ...hydrateJson.user,
@@ -738,10 +750,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             isAdminEmail,
             hasTutorApplication: Boolean(hydrateJson.hasTutorApplication),
             isVerifiedTutor: Boolean(hydrateJson.isVerifiedTutor),
+            sessionChanged,
           })
         }
       }
-      if (!options?.silent) {
+      if (!options?.silent && sessionChanged) {
         routerRef.current.refresh()
       }
       return updatedUser
@@ -853,7 +866,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           )
           setAuthReady(true)
           return {
-            needsEmailVerification: !cred.user.emailVerified && !session.isAdminEmail,
+            needsEmailVerification: !cred.user.emailVerified,
             profileSynced: true,
             session,
           }
@@ -890,7 +903,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           syncedUidRef.current = cred.user.uid
           const session = await hydrateForUser(cred.user)
           setAuthReady(true)
-          const needsVerify = !cred.user.emailVerified && !session.isAdminEmail
+          const needsVerify = !cred.user.emailVerified
           return {
             needsEmailVerification: needsVerify,
             session,
@@ -1024,7 +1037,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       pathname.startsWith('/tutors') ||
       pathname.startsWith('/courses')
 
-    // Hydrate public catalog once on boot on public catalog pages (skip auth & portal routes)
+    // Hydrate public catalog once on boot via server-side Firestore REST (only refresh UI if catalog changed)
     if (
       !bootCatalogHydratedRef.current &&
       typeof window !== 'undefined' &&
@@ -1033,18 +1046,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       bootCatalogHydratedRef.current = true
       void (async () => {
         try {
-          const publicData = await fetchPublicCatalogFromFirestore()
-          if (
-            (publicData.courses && publicData.courses.length > 0) ||
-            (publicData.tutorProfiles && publicData.tutorProfiles.length > 0) ||
-            publicData.settings
-          ) {
-            const res = await fetch('/api/sync/hydrate', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(publicData),
-            })
-            if (res.ok && isPublicCatalogRoute(window.location.pathname)) {
+          const res = await fetch('/api/sync/hydrate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ syncPublicCatalog: true }),
+          })
+          if (res.ok && isPublicCatalogRoute(window.location.pathname)) {
+            const data = (await res.json().catch(() => ({}))) as { catalogChanged?: boolean }
+            if (data.catalogChanged) {
               routerRef.current.refresh()
             }
           }
@@ -1067,8 +1076,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         }
         if (explicitAuthInFlightRef.current) return
 
-        const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
-        if (!fbUser.emailVerified && !isAdminEmail) {
+        if (!fbUser.emailVerified) {
           if (syncedUidRef.current !== fbUser.uid) {
             syncedUidRef.current = fbUser.uid
             setAuthStatus('authenticated')
@@ -1092,7 +1100,12 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             const prevSession = resolvedSessionRef.current
             const hydrated = await hydrateForUser(fbUser)
             const currentPath = typeof window !== 'undefined' ? window.location.pathname : ''
-            if (currentPath && !hydrated.user.roles.includes('admin')) {
+            if (currentPath && hydrated.user.roles.includes('admin')) {
+              if (currentPath.startsWith('/student')) {
+                routerRef.current.replace('/admin/dashboard')
+                return
+              }
+            } else if (currentPath && !hydrated.user.roles.includes('admin')) {
               const isTutorAccount =
                 hydrated.isVerifiedTutor ||
                 hydrated.hasTutorApplication ||
@@ -1110,12 +1123,15 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               }
             }
             const roleChanged =
-              !prevSession ||
-              prevSession.user.id !== hydrated.user.id ||
-              prevSession.user.activeRole !== hydrated.user.activeRole ||
-              prevSession.isVerifiedTutor !== hydrated.isVerifiedTutor ||
-              prevSession.hasTutorApplication !== hydrated.hasTutorApplication
-            if (roleChanged && (!currentPath || !isAuthFormRoute(currentPath))) {
+              Boolean(prevSession) &&
+              (prevSession!.user.id !== hydrated.user.id ||
+                prevSession!.user.activeRole !== hydrated.user.activeRole ||
+                prevSession!.isVerifiedTutor !== hydrated.isVerifiedTutor ||
+                prevSession!.hasTutorApplication !== hydrated.hasTutorApplication)
+            if (
+              (hydrated.sessionChanged || roleChanged) &&
+              (!currentPath || !isAuthFormRoute(currentPath))
+            ) {
               routerRef.current.refresh()
             }
           } catch (err) {

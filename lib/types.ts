@@ -101,6 +101,21 @@ export interface TutorDocument {
   uploadedAt: string
 }
 
+export interface TutorApplicationDecisionEntry {
+  id: string
+  applicationId: string
+  tutorUid: string
+  adminUid: string
+  adminName: string
+  previousStatus: ApplicationStatus
+  newStatus: ApplicationStatus
+  timestamp: string
+  notes: string
+  identityVerified: boolean
+  qualificationsVerified: boolean
+  safeguardingVerified: boolean
+}
+
 export interface TutorApplication {
   id: string
   userId: string
@@ -126,6 +141,7 @@ export interface TutorApplication {
   safeguardingVerified: boolean
   submittedAt?: string
   decidedAt?: string
+  decisionHistory?: TutorApplicationDecisionEntry[]
   createdAt: string
 }
 

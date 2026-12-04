@@ -1,9 +1,11 @@
 import { AdminPaymentsClient } from '@/components/portal/admin-client'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminPaymentsPage() {
+  await requireAdminPage('/admin/payments')
   const store = getStore()
   const namesById: Record<string, string> = {}
   for (const u of store.users) namesById[u.id] = u.fullName

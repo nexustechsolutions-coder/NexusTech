@@ -100,28 +100,34 @@ function PasswordStrengthChecklist({ password }: { password: string }) {
 }
 
 function resolvePostAuthDestination(
-  role: string,
+  roleOrRoles: string | string[],
   nextUrl?: string,
   hasTutorApplication?: boolean,
   isVerifiedTutor?: boolean,
 ): string {
+  const isAdmin = Array.isArray(roleOrRoles)
+    ? roleOrRoles.includes('admin')
+    : roleOrRoles === 'admin'
   const verifiedTutor = Boolean(isVerifiedTutor)
-  const isTutorAccount = role === 'tutor' || Boolean(hasTutorApplication)
-  const isUnverifiedTutor = isTutorAccount && role !== 'admin' && !verifiedTutor
+  const isTutorAccount =
+    !isAdmin &&
+    ((Array.isArray(roleOrRoles) ? roleOrRoles.includes('tutor') : roleOrRoles === 'tutor') ||
+      Boolean(hasTutorApplication))
+  const isUnverifiedTutor = isTutorAccount && !verifiedTutor
   if (
     nextUrl &&
     nextUrl.startsWith('/') &&
     !nextUrl.startsWith('//') &&
-    (!nextUrl.startsWith('/admin') || role === 'admin') &&
-    (!nextUrl.startsWith('/student') || !isTutorAccount) &&
+    (!nextUrl.startsWith('/admin') || isAdmin) &&
+    (!nextUrl.startsWith('/student') || (!isTutorAccount && !isAdmin)) &&
     (!nextUrl.startsWith('/tutor') ||
       nextUrl.startsWith('/tutor/application') ||
       verifiedTutor ||
-      role === 'admin')
+      isAdmin)
   ) {
     return nextUrl
   }
-  if (role === 'admin') return '/admin/dashboard'
+  if (isAdmin) return '/admin/dashboard'
   if (verifiedTutor) return '/tutor/dashboard'
   if (isUnverifiedTutor) return '/tutor/application'
   return '/student/dashboard'
@@ -163,13 +169,15 @@ export function LoginForm({
     if (submittingRef.current || navigatingRef.current) return
     if (authStatus !== 'ready' || !resolvedSession) return
     navigatingRef.current = true
-    if (!resolvedSession.user.emailVerified && !resolvedSession.isAdminEmail) {
+    if (!resolvedSession.user.emailVerified) {
       router.replace('/verify-email')
       return
     }
     router.replace(
       resolvePostAuthDestination(
-        resolvedSession.user.activeRole,
+        resolvedSession.user.roles.includes('admin')
+          ? resolvedSession.user.roles
+          : resolvedSession.user.activeRole,
         nextUrl,
         resolvedSession.hasTutorApplication,
         resolvedSession.isVerifiedTutor,
@@ -207,7 +215,9 @@ export function LoginForm({
         return
       }
       navigateAfterAuth(
-        result.session.user.activeRole,
+        result.session.user.roles.includes('admin')
+          ? 'admin'
+          : result.session.user.activeRole,
         result.session.hasTutorApplication,
         result.session.isVerifiedTutor,
       )
@@ -225,8 +235,17 @@ export function LoginForm({
     submittingRef.current = true
     setLoading(true)
     try {
-      const { user, hasTutorApplication, isVerifiedTutor } = await signInWithGoogle()
-      navigateAfterAuth(user.activeRole, hasTutorApplication, isVerifiedTutor)
+      const session = await signInWithGoogle()
+      if (!session.user.emailVerified) {
+        navigatingRef.current = true
+        router.replace('/verify-email')
+        return
+      }
+      navigateAfterAuth(
+        session.user.roles.includes('admin') ? 'admin' : session.user.activeRole,
+        session.hasTutorApplication,
+        session.isVerifiedTutor,
+      )
     } catch (err) {
       const friendly = getFriendlyFirebaseAuthMessage(err, 'google')
       if (friendly) setError(friendly)
@@ -1124,9 +1143,9 @@ export function VerifyEmailForm({
     setError('')
     try {
       const session = await retryProfileSync()
-      if (session && (session.user.emailVerified || session.isAdminEmail)) {
+      if (session && session.user.emailVerified) {
         const dest = resolvePostAuthDestination(
-          session.user.activeRole,
+          session.user.roles,
           undefined,
           session.hasTutorApplication,
           session.isVerifiedTutor,

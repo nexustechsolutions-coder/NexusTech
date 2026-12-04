@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { StudentClassesClient } from '@/components/portal/student-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
@@ -9,8 +9,9 @@ export default async function StudentClassesPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  const userIds = getUserIdsSet(user)
   const activeCourseIds = new Set(
-    store.enrollments.filter((e) => e.studentId === user.id && e.status === 'active').map((e) => e.courseId),
+    store.enrollments.filter((e) => userIds.has(e.studentId) && e.status === 'active').map((e) => e.courseId),
   )
 
   const classes = store.liveClasses

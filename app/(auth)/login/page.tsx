@@ -15,7 +15,7 @@ export default async function LoginPage({
   const { next } = await searchParams
   const user = await getAuthenticatedUser()
   if (user) {
-    if (user.emailVerified === false && !user.roles.includes('admin')) {
+    if (user.emailVerified === false) {
       redirect('/verify-email')
     }
     const store = getStore()
@@ -32,7 +32,7 @@ export default async function LoginPage({
       next.startsWith('/') &&
       !next.startsWith('//') &&
       (!next.startsWith('/admin') || user.roles.includes('admin')) &&
-      (!next.startsWith('/student') || !isTutorAccount) &&
+      (!next.startsWith('/student') || (!isTutorAccount && !user.roles.includes('admin'))) &&
       (!next.startsWith('/tutor') ||
         next.startsWith('/tutor/application') ||
         isVerifiedTutor ||
@@ -40,7 +40,9 @@ export default async function LoginPage({
         ? next
         : null
     if (safeNext) redirect(safeNext)
-    if (user.roles.includes('admin') && user.activeRole !== 'tutor') redirect('/admin/dashboard')
+    if (user.roles.includes('admin')) {
+      redirect(user.activeRole === 'tutor' && isVerifiedTutor ? '/tutor/dashboard' : '/admin/dashboard')
+    }
     if (isVerifiedTutor) redirect('/tutor/dashboard')
     if (isTutorAccount) redirect('/tutor/application')
     redirect('/student/dashboard')

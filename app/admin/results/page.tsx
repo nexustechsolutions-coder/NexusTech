@@ -1,7 +1,9 @@
 import { formatDateShort } from '@/lib/format'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminResultsPage() {
+  await requireAdminPage('/admin/results')
   const store = getStore()
   const attempts = store.assessmentAttempts.filter((a) => a.status !== 'in_progress')
 

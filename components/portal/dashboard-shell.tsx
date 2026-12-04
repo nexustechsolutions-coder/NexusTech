@@ -158,10 +158,10 @@ export function DashboardShell({
   const [switchingRole, setSwitchingRole] = useState(false)
 
   useEffect(() => {
-    if (authStatus === 'ready' && firebaseUser && !firebaseUser.emailVerified && role !== 'admin') {
+    if (authStatus === 'ready' && firebaseUser && !firebaseUser.emailVerified) {
       router.replace('/verify-email')
     }
-  }, [authStatus, firebaseUser, role, router])
+  }, [authStatus, firebaseUser, router])
 
   const navItems = role === 'admin' ? ADMIN_NAV : role === 'tutor' ? TUTOR_NAV : STUDENT_NAV
   const roleLabel =

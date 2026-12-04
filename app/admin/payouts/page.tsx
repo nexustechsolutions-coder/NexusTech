@@ -1,9 +1,11 @@
 import { AdminPayoutsClient } from '@/components/portal/admin-client'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminPayoutsPage() {
+  await requireAdminPage('/admin/payouts')
   const store = getStore()
   return (
     <div className="flex flex-col gap-6">

@@ -1,7 +1,9 @@
 import { formatKesMinor } from '@/lib/format'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminAnalyticsPage() {
+  await requireAdminPage('/admin/analytics')
   const store = getStore()
 
   const bySubject = new Map<string, { courses: number; enrollments: number }>()

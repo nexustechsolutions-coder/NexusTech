@@ -1,13 +1,11 @@
-import { redirect } from 'next/navigation'
 import { AdminCoursesClient, type AdminCourseTutorSummary } from '@/components/portal/admin-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminCoursesPage() {
-  const user = await getAuthenticatedUser()
-  if (!user || !user.roles.includes('admin')) redirect('/login')
+  await requireAdminPage('/admin/courses')
 
   const store = getStore()
   const tutorNames: Record<string, string> = {}

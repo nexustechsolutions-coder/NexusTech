@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { AssessmentsRunnerClient } from '@/components/portal/student-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 import type { Question } from '@/lib/types'
 
@@ -9,11 +9,12 @@ export default async function StudentAssessmentsPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  const userIds = getUserIdsSet(user)
   const activeCourseIds = new Set(
-    store.enrollments.filter((e) => e.studentId === user.id && e.status === 'active').map((e) => e.courseId),
+    store.enrollments.filter((e) => userIds.has(e.studentId) && e.status === 'active').map((e) => e.courseId),
   )
   const assessments = store.assessments.filter((a) => a.isPublished && activeCourseIds.has(a.courseId))
-  const attempts = store.assessmentAttempts.filter((att) => att.studentId === user.id)
+  const attempts = store.assessmentAttempts.filter((att) => userIds.has(att.studentId))
 
   const questionsById: Record<string, Question> = {}
   for (const q of store.questions) {

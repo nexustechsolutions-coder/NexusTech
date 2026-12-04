@@ -2,7 +2,11 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { CourseCard } from '@/components/marketplace/course-card'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser, getRecommendedCoursesForStudent } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getRecommendedCoursesForStudent,
+  getUserIdsSet,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentCoursesPage() {
@@ -10,7 +14,8 @@ export default async function StudentCoursesPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const enrollments = store.enrollments.filter((e) => e.studentId === user.id)
+  const userIds = getUserIdsSet(user)
+  const enrollments = store.enrollments.filter((e) => userIds.has(e.studentId))
   const recommended = getRecommendedCoursesForStudent(user.id, 3)
 
   return (

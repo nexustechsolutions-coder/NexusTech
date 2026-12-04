@@ -1,8 +1,10 @@
 import { formatDateShort } from '@/lib/format'
 import { refreshSubscriptionExpiries } from '@/lib/server/domain'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminSubscriptionsPage() {
+  await requireAdminPage('/admin/subscriptions')
   refreshSubscriptionExpiries()
   const store = getStore()
 

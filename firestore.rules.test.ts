@@ -43,4 +43,25 @@ test('Firestore Rules enforce all Phase 1 blueprint collections and Dirty Dozen 
   for (const payload of dirtyDozenPayloads) {
     assert.ok(rulesSource.includes(payload.check), `Missing guard for Dirty Dozen case: ${payload.name}`)
   }
+
+  // Verify course creation/update requires verified and non-suspended tutor profile
+  assert.ok(
+    rulesSource.includes('get(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)).data.verified == true'),
+    'Missing verified tutor check for courses',
+  )
+  assert.ok(
+    rulesSource.includes('get(/databases/$(database)/documents/tutorProfiles/$(request.auth.uid)).data.suspended == false'),
+    'Missing non-suspended tutor check for courses',
+  )
+
+  // Verify tutor application review audit fields are validated and bounded
+  assert.ok(
+    rulesSource.includes('data.decisionHistory is list && data.decisionHistory.size() <= 25'),
+    'Missing bounded decisionHistory check in isValidTutorApplication',
+  )
+  assert.ok(
+    rulesSource.includes("(!('reviewerId' in data) || isValidString(data.reviewerId, 0, 128))"),
+    'Missing reviewerId validation in isValidTutorApplication',
+  )
 })
+

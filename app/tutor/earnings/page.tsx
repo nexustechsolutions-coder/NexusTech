@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { TutorEarningsClient } from '@/components/portal/tutor-client'
 import { formatDateShort, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -12,10 +12,11 @@ export default async function TutorEarningsPage() {
 
   const store = getStore()
   if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
-  const agreements = store.commissionAgreements.filter((a) => a.tutorId === user.id)
-  const earnings = store.tutorEarnings.filter((e) => e.tutorId === user.id)
+  const userIds = getUserIdsSet(user)
+  const agreements = store.commissionAgreements.filter((a) => userIds.has(a.tutorId))
+  const earnings = store.tutorEarnings.filter((e) => userIds.has(e.tutorId))
   const payouts = store.payoutBatches.flatMap((b) =>
-    b.items.filter((i) => i.tutorId === user.id).map((item) => ({ batch: b, item })),
+    b.items.filter((i) => userIds.has(i.tutorId)).map((item) => ({ batch: b, item })),
   )
 
   const totalMinor = earnings.filter((e) => e.status !== 'reversed').reduce((s, e) => s + e.tutorShareMinor, 0)

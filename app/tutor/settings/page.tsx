@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import {
   getAuthenticatedUser,
   getTutorApplicationForUser,
+  getUserIdsSet,
   isVerifiedTutorAccount,
 } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
@@ -17,10 +18,11 @@ export default async function TutorSettingsPage() {
   if (!isVerifiedTutorAccount(user, store)) {
     redirect('/tutor/application')
   }
+  const userIds = getUserIdsSet(user)
   const activeAgreement = store.commissionAgreements.find(
-    (a) => a.tutorId === user.id && a.status === 'active',
+    (a) => userIds.has(a.tutorId) && a.status === 'active',
   )
-  const application = getTutorApplicationForUser(user.id)
+  const application = getTutorApplicationForUser(user.id, user.firebaseUid)
   const isVerifiedTutor = true
 
   return (

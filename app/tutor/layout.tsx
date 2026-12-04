@@ -11,7 +11,7 @@ export default async function TutorLayout({ children }: { children: React.ReactN
   if (!user) {
     redirect('/login?next=/tutor/application')
   }
-  if (user.emailVerified === false && !user.roles.includes('admin')) {
+  if (user.emailVerified === false) {
     redirect('/verify-email')
   }
 

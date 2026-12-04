@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { PrintButton, VerificationQrSvg } from '@/components/portal/shared-modals'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentCertificatesPage() {
@@ -10,7 +10,8 @@ export default async function StudentCertificatesPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const certs = store.certificates.filter((c) => c.studentId === user.id)
+  const userIds = getUserIdsSet(user)
+  const certs = store.certificates.filter((c) => userIds.has(c.studentId))
 
   return (
     <div className="flex flex-col gap-6">

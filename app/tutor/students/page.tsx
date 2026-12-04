@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -11,7 +11,8 @@ export default async function TutorStudentsPage() {
 
   const store = getStore()
   if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
-  const myCourses = store.courses.filter((c) => c.tutorId === user.id)
+  const userIds = getUserIdsSet(user)
+  const myCourses = store.courses.filter((c) => userIds.has(c.tutorId))
   const courseMap = new Map(myCourses.map((c) => [c.id, c]))
   const enrollments = store.enrollments.filter((e) => courseMap.has(e.courseId))
 

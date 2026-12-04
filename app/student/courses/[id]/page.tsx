@@ -2,7 +2,11 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { CoursePlayerClient } from '@/components/portal/student-client'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser, hasActiveEnrollment } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getUserIdsSet,
+  hasActiveEnrollment,
+} from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
@@ -19,7 +23,8 @@ export default async function StudentCourseClassroomPage({
   const course = store.courses.find((c) => c.id === id)
   if (!course) notFound()
 
-  const active = hasActiveEnrollment(user.id, course.id)
+  const userIds = getUserIdsSet(user)
+  const active = Array.from(userIds).some((uid) => hasActiveEnrollment(uid, course.id))
   if (!active) {
     return (
       <div className="rounded-2xl border bg-card p-8 text-center">
@@ -35,7 +40,7 @@ export default async function StudentCourseClassroomPage({
   }
 
   const enrollment = store.enrollments.find(
-    (e) => e.studentId === user.id && e.courseId === course.id && e.status === 'active',
+    (e) => userIds.has(e.studentId) && e.courseId === course.id && e.status === 'active',
   )!
   const tutor = store.tutorProfiles.find((t) => t.userId === course.tutorId)
   const resources = store.courseResources.filter((r) => r.courseId === course.id && r.isPublished)
@@ -45,9 +50,9 @@ export default async function StudentCourseClassroomPage({
   }))
 
   const questions = store.courseQuestions.filter(
-    (q) => q.courseId === course.id && (q.studentId === user.id || q.isSharedWithClass),
+    (q) => q.courseId === course.id && (userIds.has(q.studentId) || q.isSharedWithClass),
   )
-  const existingReview = store.tutorReviews.find((r) => r.courseId === course.id && r.studentId === user.id)
+  const existingReview = store.tutorReviews.find((r) => r.courseId === course.id && userIds.has(r.studentId))
 
   return (
     <div className="flex flex-col gap-6">

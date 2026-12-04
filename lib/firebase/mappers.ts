@@ -135,6 +135,23 @@ export function toFirestoreTutorApplication(app: TutorApplication, ts: FieldValu
       }))
     : []
 
+  const safeDecisionHistory = Array.isArray(app.decisionHistory)
+    ? app.decisionHistory.slice(-25).map((entry) => ({
+        id: clampId(entry.id),
+        applicationId: clampId(entry.applicationId || app.id),
+        tutorUid: clampId(entry.tutorUid || app.userId),
+        adminUid: clampId(entry.adminUid, 'admin'),
+        adminName: clampNonEmptyStr(entry.adminName, 120, 'Admin'),
+        previousStatus: clampNonEmptyStr(entry.previousStatus, 32, 'submitted'),
+        newStatus: clampNonEmptyStr(entry.newStatus, 32, app.status),
+        timestamp: clampNonEmptyStr(entry.timestamp, 64, new Date().toISOString()),
+        notes: clampStr(entry.notes || '', 1000),
+        identityVerified: Boolean(entry.identityVerified),
+        qualificationsVerified: Boolean(entry.qualificationsVerified),
+        safeguardingVerified: Boolean(entry.safeguardingVerified),
+      }))
+    : []
+
   return {
     id: clampId(app.id),
     userId: clampId(app.userId),
@@ -154,7 +171,10 @@ export function toFirestoreTutorApplication(app: TutorApplication, ts: FieldValu
     documents: safeDocuments,
     ...(app.submittedAt ? { submittedAt: clampStr(app.submittedAt, 64) } : {}),
     status: app.status,
+    ...(app.reviewerId ? { reviewerId: clampId(app.reviewerId) } : {}),
     ...(app.reviewerNotes ? { reviewerNotes: clampStr(app.reviewerNotes, 1000) } : {}),
+    ...(app.decidedAt ? { decidedAt: clampStr(app.decidedAt, 64) } : {}),
+    ...(safeDecisionHistory.length > 0 ? { decisionHistory: safeDecisionHistory } : {}),
     identityVerified: Boolean(app.identityVerified),
     qualificationsVerified: Boolean(app.qualificationsVerified),
     safeguardingVerified: Boolean(app.safeguardingVerified),

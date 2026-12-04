@@ -6,7 +6,9 @@ import {
   createLiveClass,
   getAuthenticatedUser,
   hasActiveEnrollment,
+  isAdminUser,
   isVerifiedTutorAccount,
+  matchesUserId,
   pushNotification,
 } from '@/lib/server/domain'
 import { getStore, persistStore } from '@/lib/server/store'
@@ -65,7 +67,7 @@ export async function POST(req: NextRequest) {
       const store = getStore()
       const cls = store.liveClasses.find((c) => c.id === parsed.data.classId)
       if (!cls) return NextResponse.json({ error: 'Class not found.' }, { status: 404 })
-      if (cls.tutorId !== user.id && !user.roles.includes('admin')) {
+      if (!matchesUserId(cls.tutorId, user) && !isAdminUser(user)) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       }
       cls.status = parsed.data.status
@@ -94,13 +96,13 @@ export async function POST(req: NextRequest) {
       const cls = store.liveClasses.find((c) => c.id === parsed.data.classId)
       if (!cls) return NextResponse.json({ error: 'Class not found.' }, { status: 404 })
 
-      const isOwner = cls.tutorId === user.id || user.roles.includes('admin')
+      const isOwner = matchesUserId(cls.tutorId, user) || isAdminUser(user)
       if (!isOwner && !hasActiveEnrollment(user.id, cls.courseId)) {
         return NextResponse.json({ error: 'Active course enrollment required to join this live class.' }, { status: 403 })
       }
 
       if (!isOwner) {
-        const existing = cls.attendees.find((a) => a.studentId === user.id)
+        const existing = cls.attendees.find((a) => matchesUserId(a.studentId, user))
         if (!existing) {
           cls.attendees.push({
             studentId: user.id,

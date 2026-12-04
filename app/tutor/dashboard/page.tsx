@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { AlertCircle, BookOpen, CalendarClock, ClipboardCheck, Users, Wallet } from 'lucide-react'
 import { formatDateTime, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -15,27 +15,27 @@ export default async function TutorDashboardPage() {
   if (!isVerifiedTutorAccount(user, store)) {
     redirect('/tutor/application')
   }
-  const userIds = new Set([user.id, ...(user.firebaseUid ? [user.firebaseUid] : [])])
+  const userIds = getUserIdsSet(user)
   const tutor = store.tutorProfiles.find((t) => userIds.has(t.userId))
   if (!tutor || !tutor.verified) {
     redirect('/tutor/application')
   }
 
-  const myCourses = store.courses.filter((c) => c.tutorId === user.id)
+  const myCourses = store.courses.filter((c) => userIds.has(c.tutorId))
   const myCourseIds = new Set(myCourses.map((c) => c.id))
   const activeStudents = store.enrollments.filter((e) => myCourseIds.has(e.courseId) && e.status === 'active')
-  const upcomingClasses = store.liveClasses.filter((c) => c.tutorId === user.id && c.status !== 'completed' && c.status !== 'cancelled')
+  const upcomingClasses = store.liveClasses.filter((c) => userIds.has(c.tutorId) && c.status !== 'completed' && c.status !== 'cancelled')
   const pendingMarking = store.assessmentAttempts.filter(
     (att) =>
       (att.status === 'submitted' || att.status === 'marked') &&
-      store.assessments.some((a) => a.id === att.assessmentId && a.tutorId === user.id),
+      store.assessments.some((a) => a.id === att.assessmentId && userIds.has(a.tutorId)),
   )
 
-  const earnings = store.tutorEarnings.filter((e) => e.tutorId === user.id)
+  const earnings = store.tutorEarnings.filter((e) => userIds.has(e.tutorId))
   const availableMinor = earnings.filter((e) => e.status === 'available').reduce((s, e) => s + e.tutorShareMinor, 0)
   const paidMinor = earnings.filter((e) => e.status === 'paid').reduce((s, e) => s + e.tutorShareMinor, 0)
   const pendingAgreement = store.commissionAgreements.find(
-    (a) => a.tutorId === user.id && a.status === 'pending_acceptance',
+    (a) => userIds.has(a.tutorId) && a.status === 'pending_acceptance',
   )
 
   return (

@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { StudentSettingsClient } from '@/components/portal/student-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentSettingsPage() {
@@ -8,7 +8,8 @@ export default async function StudentSettingsPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const profile = store.studentProfiles.find((s) => s.userId === user.id) || {
+  const userIds = getUserIdsSet(user)
+  const profile = store.studentProfiles.find((s) => userIds.has(s.userId)) || {
     userId: user.id,
     educationLevel: 'Senior School' as const,
     learningInterests: ['Mathematics'],

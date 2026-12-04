@@ -1,10 +1,12 @@
 import { AdminUsersClient } from '@/components/portal/admin-client'
 import { sanitizeUser } from '@/lib/server/auth'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminUsersPage() {
+  await requireAdminPage('/admin/users')
   const store = getStore()
   const safeUsers = store.users.map(sanitizeUser)
 

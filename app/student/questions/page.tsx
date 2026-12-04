@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { StudentQuestionsClient } from '@/components/portal/student-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentQuestionsPage() {
@@ -8,12 +8,13 @@ export default async function StudentQuestionsPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  const userIds = getUserIdsSet(user)
   const activeIds = new Set(
-    store.enrollments.filter((e) => e.studentId === user.id && e.status === 'active').map((e) => e.courseId),
+    store.enrollments.filter((e) => userIds.has(e.studentId) && e.status === 'active').map((e) => e.courseId),
   )
   const courses = store.courses.filter((c) => activeIds.has(c.id))
   const questions = store.courseQuestions.filter(
-    (q) => activeIds.has(q.courseId) && (q.studentId === user.id || q.isSharedWithClass),
+    (q) => activeIds.has(q.courseId) && (userIds.has(q.studentId) || q.isSharedWithClass),
   )
 
   return (

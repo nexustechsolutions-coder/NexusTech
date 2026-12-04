@@ -1,16 +1,18 @@
 import crypto from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { hasAnyRole } from '@/lib/server/auth'
 import {
   addAuditLog,
   createCommissionAgreement,
   createWeeklyPayoutBatch,
   getAuthenticatedUser,
+  isAdminUser,
+  matchesUserId,
   processRefund,
   pushNotification,
   reviewCourseStatus,
   reviewTutorApplication,
+  setAccountSuspension,
   updatePayoutBatchStatus,
 } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
@@ -125,7 +127,7 @@ const adminActionSchema = z.discriminatedUnion('action', [
 
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
-  if (!hasAnyRole(user, ['admin'])) {
+  if (!isAdminUser(user)) {
     return NextResponse.json({ error: 'Administrator privileges required.' }, { status: 403 })
   }
 
@@ -177,35 +179,27 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ course })
       }
       case 'toggle_user_suspension': {
-        if (data.userId === admin.id) {
+        if (matchesUserId(data.userId, admin)) {
           return NextResponse.json({ error: 'Cannot suspend your own administrator account.' }, { status: 400 })
         }
-        const target = store.users.find((u) => u.id === data.userId)
+        const target = store.users.find((u) => matchesUserId(data.userId, u))
         if (!target) return NextResponse.json({ error: 'User not found.' }, { status: 404 })
-        target.isSuspended = data.suspended
-        addAuditLog({
-          actorId: admin.id,
-          actorName: admin.fullName,
-          action: data.suspended ? 'SUSPEND_USER' : 'REINSTATE_USER',
-          entityType: 'user',
-          entityId: target.id,
+        const result = setAccountSuspension({
+          targetId: target.id,
+          admin,
+          suspended: data.suspended,
         })
-        persistStore()
-        return NextResponse.json({ ok: true })
+        return NextResponse.json({ ok: true, updatedCourses: result.updatedCourses })
       }
       case 'toggle_tutor_suspension': {
         const tutor = store.tutorProfiles.find((t) => t.userId === data.tutorId)
         if (!tutor) return NextResponse.json({ error: 'Tutor not found.' }, { status: 404 })
-        tutor.suspended = data.suspended
-        addAuditLog({
-          actorId: admin.id,
-          actorName: admin.fullName,
-          action: data.suspended ? 'SUSPEND_TUTOR' : 'REINSTATE_TUTOR',
-          entityType: 'tutor_profile',
-          entityId: tutor.userId,
+        const result = setAccountSuspension({
+          targetId: tutor.userId,
+          admin,
+          suspended: data.suspended,
         })
-        persistStore()
-        return NextResponse.json({ tutor })
+        return NextResponse.json({ tutor: result.tutor || tutor, updatedCourses: result.updatedCourses })
       }
       case 'create_payout_batch': {
         const batch = createWeeklyPayoutBatch(admin)
@@ -225,7 +219,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ transaction: tx })
       }
       case 'issue_certificate': {
-        const student = store.users.find((u) => u.id === data.studentId)
+        const student = store.users.find((u) => matchesUserId(data.studentId, u))
         const course = store.courses.find((c) => c.id === data.courseId)
         const tutor = course ? store.tutorProfiles.find((t) => t.userId === course.tutorId) : undefined
         if (!student || !course) return NextResponse.json({ error: 'Student or course not found.' }, { status: 404 })

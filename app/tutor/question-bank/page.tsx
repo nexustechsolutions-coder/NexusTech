@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { TutorQuestionBankClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -11,8 +11,9 @@ export default async function TutorQuestionBankPage() {
 
   const store = getStore()
   if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
-  const courses = store.courses.filter((c) => c.tutorId === user.id)
-  const questions = store.questions.filter((q) => q.tutorId === user.id)
+  const userIds = getUserIdsSet(user)
+  const courses = store.courses.filter((c) => userIds.has(c.tutorId))
+  const questions = store.questions.filter((q) => userIds.has(q.tutorId))
 
   return (
     <div className="flex flex-col gap-6">

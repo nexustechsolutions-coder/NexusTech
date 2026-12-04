@@ -3,9 +3,11 @@ import { isAiConfigured } from '@/lib/integrations/ai'
 import { isDailyConfigured } from '@/lib/integrations/daily'
 import { isEmailConfigured, isSmsConfigured } from '@/lib/integrations/notifications'
 import { getConfiguredPaymentProvider } from '@/lib/integrations/payments'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminSettingsPage() {
+  await requireAdminPage('/admin/settings')
   const store = getStore()
   const payment = getConfiguredPaymentProvider()
 

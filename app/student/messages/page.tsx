@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { StudentMessagesClient } from '@/components/portal/student-client'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentMessagesPage() {
@@ -9,12 +9,13 @@ export default async function StudentMessagesPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  const userIds = getUserIdsSet(user)
   const activeIds = new Set(
-    store.enrollments.filter((e) => e.studentId === user.id && e.status === 'active').map((e) => e.courseId),
+    store.enrollments.filter((e) => userIds.has(e.studentId) && e.status === 'active').map((e) => e.courseId),
   )
   const announcements = store.announcements.filter((a) => activeIds.has(a.courseId))
-  const conversations = store.conversations.filter((c) => c.participantIds.includes(user.id))
-  const complaints = store.complaints.filter((c) => c.reporterId === user.id)
+  const conversations = store.conversations.filter((c) => c.participantIds.some((pid) => userIds.has(pid)))
+  const complaints = store.complaints.filter((c) => userIds.has(c.reporterId))
 
   return (
     <div className="flex flex-col gap-8">

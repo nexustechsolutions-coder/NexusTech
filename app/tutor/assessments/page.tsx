@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { TutorAssessmentsClient } from '@/components/portal/tutor-client'
 import { isAiConfigured } from '@/lib/integrations/ai'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -12,8 +12,9 @@ export default async function TutorAssessmentsPage() {
 
   const store = getStore()
   if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
-  const courses = store.courses.filter((c) => c.tutorId === user.id)
-  const assessments = store.assessments.filter((a) => a.tutorId === user.id)
+  const userIds = getUserIdsSet(user)
+  const courses = store.courses.filter((c) => userIds.has(c.tutorId))
+  const assessments = store.assessments.filter((a) => userIds.has(a.tutorId))
 
   return (
     <div className="flex flex-col gap-6">

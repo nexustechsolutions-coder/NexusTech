@@ -10,8 +10,11 @@ export default async function StudentLayout({ children }: { children: React.Reac
   if (!user) {
     redirect('/login?next=/student/dashboard')
   }
-  if (user.emailVerified === false && !user.roles.includes('admin')) {
+  if (user.emailVerified === false) {
     redirect('/verify-email')
+  }
+  if (user.roles.includes('admin')) {
+    redirect('/admin/dashboard')
   }
   refreshSubscriptionExpiries()
   const store = getStore()
@@ -20,12 +23,15 @@ export default async function StudentLayout({ children }: { children: React.Reac
   const hasTutorProfile = store.tutorProfiles.some((t) => userIds.has(t.userId))
   const isVerifiedTutor = isVerifiedTutorAccount(user, store)
   if (
-    !user.roles.includes('admin') &&
-    (isVerifiedTutor || user.roles.includes('tutor') || user.activeRole === 'tutor' || hasApp || hasTutorProfile)
+    isVerifiedTutor ||
+    user.roles.includes('tutor') ||
+    user.activeRole === 'tutor' ||
+    hasApp ||
+    hasTutorProfile
   ) {
     redirect(isVerifiedTutor ? '/tutor/dashboard' : '/tutor/application')
   }
-  const notifications = store.notifications.filter((n) => n.userId === user.id)
+  const notifications = store.notifications.filter((n) => userIds.has(n.userId))
 
   return (
     <DashboardShell

@@ -3,7 +3,11 @@ import { redirect } from 'next/navigation'
 import { Award, BookOpen, CalendarClock, ClipboardCheck, FileBadge2, Megaphone, Sparkles } from 'lucide-react'
 import { CourseCard } from '@/components/marketplace/course-card'
 import { formatDateShort, formatDateTime } from '@/lib/format'
-import { getAuthenticatedUser, getRecommendedCoursesForStudent } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getRecommendedCoursesForStudent,
+  getUserIdsSet,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentDashboardPage() {
@@ -11,7 +15,8 @@ export default async function StudentDashboardPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const enrollments = store.enrollments.filter((e) => e.studentId === user.id)
+  const userIds = getUserIdsSet(user)
+  const enrollments = store.enrollments.filter((e) => userIds.has(e.studentId))
   const activeEnrollments = enrollments.filter((e) => e.status === 'active')
   const activeCourseIds = new Set(activeEnrollments.map((e) => e.courseId))
 
@@ -27,15 +32,15 @@ export default async function StudentDashboardPage() {
     (a) =>
       a.isPublished &&
       activeCourseIds.has(a.courseId) &&
-      !store.assessmentAttempts.some((att) => att.assessmentId === a.id && att.studentId === user.id && att.status !== 'in_progress'),
+      !store.assessmentAttempts.some((att) => att.assessmentId === a.id && userIds.has(att.studentId) && att.status !== 'in_progress'),
   )
 
   const publishedResults = store.assessmentAttempts
-    .filter((att) => att.studentId === user.id && att.status === 'published')
+    .filter((att) => userIds.has(att.studentId) && att.status === 'published')
     .slice(0, 4)
 
-  const achievements = store.studentAchievements.filter((a) => a.studentId === user.id)
-  const certificates = store.certificates.filter((c) => c.studentId === user.id && !c.isRevoked)
+  const achievements = store.studentAchievements.filter((a) => userIds.has(a.studentId))
+  const certificates = store.certificates.filter((c) => userIds.has(c.studentId) && !c.isRevoked)
   const recommended = getRecommendedCoursesForStudent(user.id, 3)
 
   return (

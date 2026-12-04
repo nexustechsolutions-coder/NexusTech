@@ -1,7 +1,9 @@
 import { AdminComplaintsClient } from '@/components/portal/admin-client'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminComplaintsPage() {
+  await requireAdminPage('/admin/complaints')
   const store = getStore()
   return (
     <div className="flex flex-col gap-6">

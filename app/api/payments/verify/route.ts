@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getConfiguredPaymentProvider } from '@/lib/integrations/payments'
 import { isEmailVerifiedOrAdmin } from '@/lib/server/auth'
-import { getAuthenticatedUser, verifyAndCompletePayment } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  isAdminUser,
+  matchesUserId,
+  verifyAndCompletePayment,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 const schema = z.object({
@@ -30,8 +35,8 @@ export async function POST(req: NextRequest) {
     const tx = getStore().paymentTransactions.find((p) => p.id === parsed.data.paymentId)
     if (!tx) return NextResponse.json({ error: 'Payment not found.' }, { status: 404 })
 
-    const isAdmin = user.roles.includes('admin')
-    if (tx.studentId !== user.id && !isAdmin) {
+    const isAdmin = isAdminUser(user)
+    if (!matchesUserId(tx.studentId, user) && !isAdmin) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 

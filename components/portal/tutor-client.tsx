@@ -63,10 +63,7 @@ export function TutorPortalSync() {
     if (!authReady || !firebaseUser.emailVerified) return
     if (syncedUidRef.current === firebaseUser.uid) return
     syncedUidRef.current = firebaseUser.uid
-    const alreadyResolved =
-      resolvedSession?.user.firebaseUid === firebaseUser.uid ||
-      resolvedSession?.user.id === firebaseUser.uid
-    void refreshFromFirestore({ silent: alreadyResolved })
+    void refreshFromFirestore({ silent: Boolean(resolvedSession) })
       .then((updatedUser) => {
         if (pathnameRef.current.startsWith('/tutor/application') && updatedUser?.isVerifiedTutor) {
           router.replace('/tutor/dashboard')

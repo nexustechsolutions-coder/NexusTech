@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { TutorContentClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
@@ -12,7 +12,8 @@ export default async function TutorContentPage() {
 
   const store = getStore()
   if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
-  const courses = store.courses.filter((c) => c.tutorId === user.id)
+  const userIds = getUserIdsSet(user)
+  const courses = store.courses.filter((c) => userIds.has(c.tutorId))
   const courseIds = new Set(courses.map((c) => c.id))
   const resources = store.courseResources.filter((r) => courseIds.has(r.courseId))
   const tokens: Record<string, string> = {}

@@ -1,6 +1,8 @@
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export default async function AdminStudentsPage() {
+  await requireAdminPage('/admin/students')
   const store = getStore()
   const students = store.users.filter((u) => u.roles.includes('student'))
 

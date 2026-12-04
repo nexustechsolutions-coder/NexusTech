@@ -1,14 +1,12 @@
-import { redirect } from 'next/navigation'
 import { AdminApplicationsClient } from '@/components/portal/admin-client'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminTutorApplicationsPage() {
-  const user = await getAuthenticatedUser()
-  if (!user || !user.roles.includes('admin')) redirect('/login')
+  const user = await requireAdminPage('/admin/tutor-applications')
 
   const store = getStore()
   const docTokens: Record<string, string> = {}

@@ -76,9 +76,17 @@ export const EDUCATION_LEVELS: EducationLevel[] = [
   'Professional',
 ]
 
+function isTutorActive(tutorId: string): boolean {
+  const store = getStore()
+  const user = store.users.find((u) => u.id === tutorId || u.firebaseUid === tutorId)
+  if (user?.isSuspended) return false
+  const profile = store.tutorProfiles.find((t) => t.userId === tutorId || t.slug === tutorId)
+  return Boolean(profile && profile.verified && !profile.suspended)
+}
+
 export function getSubjects() {
   const store = getStore()
-  const published = store.courses.filter((c) => c.status === 'published')
+  const published = store.courses.filter((c) => c.status === 'published' && isTutorActive(c.tutorId))
   return SUBJECTS.map((s) => ({
     ...s,
     courseCount: published.filter((c) => c.subject === s.name).length,
@@ -130,21 +138,30 @@ export function toPublicCourse(c: ReturnType<typeof getStore>['courses'][number]
 }
 
 export function getTutor(id: string) {
-  const t = getStore().tutorProfiles.find((item) => item.userId === id || item.slug === id)
-  return t ? toPublicTutor(t) : undefined
+  const store = getStore()
+  const t = store.tutorProfiles.find((item) => item.userId === id || item.slug === id)
+  if (!t || !t.verified || t.suspended) return undefined
+  const user = store.users.find((u) => u.id === t.userId || u.firebaseUid === t.userId)
+  if (user?.isSuspended) return undefined
+  return toPublicTutor(t)
 }
 
 export function getCourse(id: string) {
-  const c = getStore().courses.find((item) => item.id === id && item.status === 'published')
+  const c = getStore().courses.find(
+    (item) => item.id === id && item.status === 'published' && isTutorActive(item.tutorId),
+  )
   return c ? toPublicCourse(c) : undefined
 }
 
 export function getCoursePlansRaw(courseId: string) {
-  const c = getStore().courses.find((item) => item.id === courseId && item.status === 'published')
+  const c = getStore().courses.find(
+    (item) => item.id === courseId && item.status === 'published' && isTutorActive(item.tutorId),
+  )
   return c?.plans ?? []
 }
 
 export function getTutorCourses(tutorId: string) {
+  if (!isTutorActive(tutorId)) return []
   return getStore()
     .courses.filter((c) => c.tutorId === tutorId && c.status === 'published')
     .map(toPublicCourse)
@@ -194,12 +211,17 @@ export type TutorFilters = {
 }
 
 export function searchTutors(filters: TutorFilters) {
+  const store = getStore()
   const q = filters.q?.trim().toLowerCase()
   const minRating = Number(filters.minRating) || 0
   const maxPrice = Number(filters.maxPrice) || Infinity
 
-  return getStore()
-    .tutorProfiles.filter((t) => t.verified && !t.suspended)
+  return store.tutorProfiles
+    .filter((t) => {
+      if (!t.verified || t.suspended) return false
+      const owner = store.users.find((u) => u.id === t.userId || u.firebaseUid === t.userId)
+      return !owner?.isSuspended
+    })
     .map(toPublicTutor)
     .filter((t) => {
       const tutorCourses = getTutorCourses(t.id)
@@ -229,7 +251,7 @@ export type CourseFilters = {
 export function searchCourses(filters: CourseFilters) {
   const q = filters.q?.trim().toLowerCase()
   return getStore()
-    .courses.filter((c) => c.status === 'published')
+    .courses.filter((c) => c.status === 'published' && isTutorActive(c.tutorId))
     .map(toPublicCourse)
     .filter((c) => {
       if (q && !`${c.title} ${c.summary} ${c.subject}`.toLowerCase().includes(q)) return false
@@ -250,9 +272,13 @@ export function getTrendingCourses(limit = 4) {
 
 export function getPlatformStats() {
   const store = getStore()
-  const published = store.courses.filter((c) => c.status === 'published')
+  const published = store.courses.filter((c) => c.status === 'published' && isTutorActive(c.tutorId))
   return {
-    tutors: store.tutorProfiles.filter((t) => t.verified && !t.suspended).length,
+    tutors: store.tutorProfiles.filter((t) => {
+      if (!t.verified || t.suspended) return false
+      const owner = store.users.find((u) => u.id === t.userId || u.firebaseUid === t.userId)
+      return !owner?.isSuspended
+    }).length,
     courses: published.length,
     students: published.reduce((sum, c) => sum + c.enrolledCount, 0),
     subjects: SUBJECTS.length,

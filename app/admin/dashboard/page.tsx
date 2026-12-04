@@ -1,11 +1,13 @@
 import Link from 'next/link'
 import { BookOpen, CreditCard, GraduationCap, ShieldAlert, UserCheck, Users, Wallet } from 'lucide-react'
 import { formatDateTime, formatKesMinor } from '@/lib/format'
+import { requireAdminPage } from '@/lib/server/page-guards'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
 
 export default async function AdminDashboardPage() {
+  await requireAdminPage('/admin/dashboard')
   const store = getStore()
   const studentsCount = store.users.filter((u) => u.roles.includes('student')).length
   const approvedTutors = store.tutorProfiles.filter((t) => t.verified && !t.suspended).length

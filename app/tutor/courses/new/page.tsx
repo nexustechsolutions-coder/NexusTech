@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { TutorCourseCreatorClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -13,9 +13,10 @@ export default async function TutorNewCoursePage() {
   if (!isVerifiedTutorAccount(user, store)) {
     redirect('/tutor/application')
   }
-  const tutor = store.tutorProfiles.find((t) => t.userId === user.id)
+  const userIds = getUserIdsSet(user)
+  const tutor = store.tutorProfiles.find((t) => userIds.has(t.userId))
   const hasActiveAgreement = store.commissionAgreements.some(
-    (a) => a.tutorId === user.id && a.status === 'active',
+    (a) => userIds.has(a.tutorId) && a.status === 'active',
   )
 
   return (

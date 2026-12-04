@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { PrintButton } from '@/components/portal/shared-modals'
 import { formatDateShort } from '@/lib/format'
-import { getAuthenticatedUser } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export default async function StudentResultsPage() {
@@ -9,7 +9,8 @@ export default async function StudentResultsPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
-  const myAttempts = store.assessmentAttempts.filter((a) => a.studentId === user.id)
+  const userIds = getUserIdsSet(user)
+  const myAttempts = store.assessmentAttempts.filter((a) => userIds.has(a.studentId))
   const published = myAttempts.filter((a) => a.status === 'published')
   const pendingReview = myAttempts.filter((a) => a.status === 'submitted' || a.status === 'marked')
 

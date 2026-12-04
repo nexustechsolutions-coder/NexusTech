@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { TutorMessagesClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -10,14 +10,17 @@ export default async function TutorMessagesPage() {
   if (!user) redirect('/login')
 
   const store = getStore()
+  const userIds = getUserIdsSet(user)
   const isVerifiedTutor = isVerifiedTutorAccount(user, store)
-  const myCourses = isVerifiedTutor ? store.courses.filter((c) => c.tutorId === user.id) : []
+  const myCourses = isVerifiedTutor ? store.courses.filter((c) => userIds.has(c.tutorId)) : []
   const myCourseIds = new Set(myCourses.map((c) => c.id))
   const courseTitlesById: Record<string, string> = {}
   for (const c of myCourses) courseTitlesById[c.id] = c.title
 
   const questions = isVerifiedTutor ? store.courseQuestions.filter((q) => myCourseIds.has(q.courseId)) : []
-  const conversations = store.conversations.filter((c) => c.participantIds.includes(user.id))
+  const conversations = store.conversations.filter((c) =>
+    c.participantIds.some((pid) => userIds.has(pid)),
+  )
 
   return (
     <div className="flex flex-col gap-6">
