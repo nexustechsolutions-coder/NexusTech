@@ -16,6 +16,7 @@ import type {
   Enrollment,
   LiveClass,
   NotificationItem,
+  PaymentAgreementAcceptance,
   PaymentTransaction,
   PayoutBatch,
   PlatformLedgerEntry,
@@ -49,6 +50,7 @@ export interface PlatformStore {
   courses: Course[]
   courseResources: CourseResource[]
   commissionAgreements: CommissionAgreement[]
+  paymentAgreementAcceptances: PaymentAgreementAcceptance[]
   paymentTransactions: PaymentTransaction[]
   enrollments: Enrollment[]
   tutorEarnings: TutorEarning[]
@@ -166,6 +168,7 @@ export function createSeedStore(): PlatformStore {
     courses: [],
     courseResources: [],
     commissionAgreements: [],
+    paymentAgreementAcceptances: [],
     paymentTransactions: [],
     enrollments: [],
     tutorEarnings: [],
@@ -243,6 +246,9 @@ export function getStore(): PlatformStore {
       const raw = fs.readFileSync(stateFile, 'utf8')
       const parsed = JSON.parse(raw) as PlatformStore
       if (isLiveStoreValid(parsed)) {
+        if (!Array.isArray(parsed.paymentAgreementAcceptances)) {
+          parsed.paymentAgreementAcceptances = []
+        }
         globalThis.__nexusStore = parsed
         if (reconcileConfiguredAdminAccounts(globalThis.__nexusStore)) {
           persistStore()

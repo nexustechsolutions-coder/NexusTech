@@ -1,8 +1,14 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { AlertCircle, BookOpen, CalendarClock, ClipboardCheck, Users, Wallet } from 'lucide-react'
-import { formatDateTime, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
+import { BookOpen, CalendarClock, ClipboardCheck, Handshake, Users, Wallet } from 'lucide-react'
+import { TutorClassesClient, TutorPaymentAgreementPanel } from '@/components/portal/tutor-client'
+import { formatKesMinor } from '@/lib/format'
+import {
+  getAuthenticatedUser,
+  getTutorPaymentAgreementState,
+  getUserIdsSet,
+  isVerifiedTutorAccount,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -24,7 +30,7 @@ export default async function TutorDashboardPage() {
   const myCourses = store.courses.filter((c) => userIds.has(c.tutorId))
   const myCourseIds = new Set(myCourses.map((c) => c.id))
   const activeStudents = store.enrollments.filter((e) => myCourseIds.has(e.courseId) && e.status === 'active')
-  const upcomingClasses = store.liveClasses.filter((c) => userIds.has(c.tutorId) && c.status !== 'completed' && c.status !== 'cancelled')
+  const myClasses = store.liveClasses.filter((c) => userIds.has(c.tutorId))
   const pendingMarking = store.assessmentAttempts.filter(
     (att) =>
       (att.status === 'submitted' || att.status === 'marked') &&
@@ -34,9 +40,34 @@ export default async function TutorDashboardPage() {
   const earnings = store.tutorEarnings.filter((e) => userIds.has(e.tutorId))
   const availableMinor = earnings.filter((e) => e.status === 'available').reduce((s, e) => s + e.tutorShareMinor, 0)
   const paidMinor = earnings.filter((e) => e.status === 'paid').reduce((s, e) => s + e.tutorShareMinor, 0)
-  const pendingAgreement = store.commissionAgreements.find(
-    (a) => userIds.has(a.tutorId) && a.status === 'pending_acceptance',
-  )
+  const agreementState = getTutorPaymentAgreementState(user, store)
+
+  const enrolledStudentsByCourse: Record<
+    string,
+    { studentId: string; studentName: string; email: string }[]
+  > = {}
+  for (const course of myCourses) {
+    const activeEnrollments = store.enrollments.filter(
+      (e) => e.courseId === course.id && e.status === 'active',
+    )
+    const seen = new Set<string>()
+    enrolledStudentsByCourse[course.id] = activeEnrollments
+      .map((enr) => {
+        const stu = store.users.find(
+          (u) => u.id === enr.studentId || u.firebaseUid === enr.studentId,
+        )
+        return {
+          studentId: enr.studentId,
+          studentName: stu?.fullName || enr.studentId,
+          email: stu?.email || '',
+        }
+      })
+      .filter((item) => {
+        if (seen.has(item.studentId)) return false
+        seen.add(item.studentId)
+        return true
+      })
+  }
 
   return (
     <div className="flex flex-col gap-8">
@@ -56,20 +87,6 @@ export default async function TutorDashboardPage() {
           </Link>
         </div>
       </div>
-
-      {pendingAgreement && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-warning/40 bg-warning/10 p-4 text-sm">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="size-4 text-warning" />
-            <span>
-              Commission Agreement v{pendingAgreement.version} ({pendingAgreement.tutorPercent}% tutor share) is awaiting your explicit acceptance.
-            </span>
-          </div>
-          <Link href="/tutor/earnings" className="font-semibold text-brand-royal underline">
-            Review & Accept
-          </Link>
-        </div>
-      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border bg-card p-5">
@@ -106,44 +123,52 @@ export default async function TutorDashboardPage() {
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-xl border bg-card p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-2 font-semibold">
-              <CalendarClock className="size-4 text-brand-royal" />
-              Upcoming Live Classes
-            </h2>
-            <Link href="/tutor/classes" className="text-xs font-medium text-brand-royal hover:underline">
-              Schedule & manage
-            </Link>
-          </div>
-          <div className="mt-3 flex flex-col gap-2">
-            {upcomingClasses.map((cls) => (
-              <div key={cls.id} className="flex items-center justify-between rounded-lg border p-3 text-sm">
-                <div>
-                  <p className="font-medium">{cls.title}</p>
-                  <p className="text-xs text-muted-foreground">{formatDateTime(cls.scheduledStart)} · <span className="capitalize">{cls.status}</span></p>
-                </div>
-                <Link href="/tutor/classes" className="text-xs font-medium text-brand-royal hover:underline">
-                  Manage
-                </Link>
-              </div>
-            ))}
-            {!upcomingClasses.length && <p className="text-sm text-muted-foreground">No upcoming live classes.</p>}
-          </div>
-        </section>
+      <section id="platform-payment-agreement" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
+            <Handshake className="size-5 text-brand-royal" />
+            Platform Payment Agreement
+          </h2>
+          <Link href="/tutor/earnings" className="text-xs font-medium text-brand-royal hover:underline">
+            Earnings & Payout Ledger
+          </Link>
+        </div>
+        <TutorPaymentAgreementPanel
+          agreements={agreementState.agreements}
+          acceptances={agreementState.acceptances}
+          payoutSchedule={store.settings.payoutSchedule}
+          minPayoutKes={store.settings.minPayoutKes}
+        />
+      </section>
 
-        <section className="rounded-xl border bg-card p-5">
-          <h2 className="font-semibold">Quick Actions</h2>
-          <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-            <Link href="/tutor/classes" className="rounded-lg border p-3 hover:bg-muted">Schedule Live Class</Link>
-            <Link href="/tutor/content" className="rounded-lg border p-3 hover:bg-muted">Upload Course Materials</Link>
-            <Link href="/tutor/assessments" className="rounded-lg border p-3 hover:bg-muted">Create AI-Assisted Exam</Link>
-            <Link href="/tutor/marking" className="rounded-lg border p-3 hover:bg-muted">Supervise Marking Queue</Link>
-            <Link href="/tutor/messages" className="rounded-lg border p-3 hover:bg-muted">Answer Student Q&A</Link>
-          </div>
-        </section>
-      </div>
+      <section id="live-classes" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
+            <CalendarClock className="size-5 text-brand-royal" />
+            Live Classes
+          </h2>
+          <Link href="/tutor/classes" className="text-xs font-medium text-brand-royal hover:underline">
+            Full Classroom Console
+          </Link>
+        </div>
+        <TutorClassesClient
+          courses={myCourses}
+          classes={myClasses}
+          enrolledStudentsByCourse={enrolledStudentsByCourse}
+          hasAcceptedAgreement={agreementState.hasAcceptedLatest}
+        />
+      </section>
+
+      <section className="rounded-xl border bg-card p-5">
+        <h2 className="font-semibold">Quick Actions</h2>
+        <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3 lg:grid-cols-5">
+          <Link href="/tutor/classes" className="rounded-lg border p-3 hover:bg-muted">Schedule Live Class</Link>
+          <Link href="/tutor/content" className="rounded-lg border p-3 hover:bg-muted">Upload Course Materials</Link>
+          <Link href="/tutor/assessments" className="rounded-lg border p-3 hover:bg-muted">Create AI-Assisted Exam</Link>
+          <Link href="/tutor/marking" className="rounded-lg border p-3 hover:bg-muted">Supervise Marking Queue</Link>
+          <Link href="/tutor/messages" className="rounded-lg border p-3 hover:bg-muted">Messages & Admin Support</Link>
+        </div>
+      </section>
     </div>
   )
 }

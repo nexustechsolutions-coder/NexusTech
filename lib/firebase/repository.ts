@@ -28,6 +28,7 @@ import type {
   Enrollment,
   LiveClass,
   NotificationItem,
+  PaymentAgreementAcceptance,
   PaymentTransaction,
   PlatformSettings,
   StudentProfile,
@@ -50,6 +51,7 @@ import {
   toFirestoreCommissionAgreement,
   toFirestoreComplaint,
   toFirestoreConversation,
+  toFirestoreConversationMessage,
   toFirestoreCourse,
   toFirestoreCourseQuestion,
   toFirestoreCourseResource,
@@ -57,6 +59,7 @@ import {
   toFirestoreLiveClass,
   toFirestoreNotificationItem,
   toFirestorePayment,
+  toFirestorePaymentAgreementAcceptance,
   toFirestorePlatformSettings,
   toFirestoreTutorApplication,
   toFirestoreTutorEarning,
@@ -75,6 +78,7 @@ export interface SyncExportPayload {
   courses: Course[]
   courseResources: CourseResource[]
   commissionAgreements: CommissionAgreement[]
+  paymentAgreementAcceptances?: PaymentAgreementAcceptance[]
   payments: PaymentTransaction[]
   enrollments: Enrollment[]
   tutorEarnings: TutorEarning[]
@@ -103,6 +107,7 @@ export interface HydrateStorePayload {
   enrollments?: Partial<Enrollment>[]
   payments?: Partial<PaymentTransaction>[]
   commissionAgreements?: Partial<CommissionAgreement>[]
+  paymentAgreementAcceptances?: Partial<PaymentAgreementAcceptance>[]
   tutorEarnings?: Partial<TutorEarning>[]
   liveClasses?: Partial<LiveClass>[]
   assessments?: Partial<Assessment>[]
@@ -557,6 +562,7 @@ export async function fetchUserScopedFromFirestore(
       enrollments: [],
       payments: [],
       commissionAgreements: [],
+      paymentAgreementAcceptances: [],
       tutorEarnings: [],
       liveClasses: [],
       assessments: [],
@@ -577,6 +583,7 @@ export async function fetchUserScopedFromFirestore(
     enrollments,
     payments,
     commissionAgreements,
+    paymentAgreementAcceptances,
     tutorEarnings,
     liveClasses,
     assessments,
@@ -607,6 +614,9 @@ export async function fetchUserScopedFromFirestore(
     isAdminUser
       ? safeListQuery('commissionAgreements')
       : safeListQuery('commissionAgreements', where('tutorId', '==', cleanUid)),
+    isAdminUser
+      ? safeListQuery('paymentAgreementAcceptances')
+      : safeListQuery('paymentAgreementAcceptances', where('tutorUid', '==', cleanUid)),
     isAdminUser
       ? safeListQuery('tutorEarnings')
       : safeListQuery('tutorEarnings', where('tutorId', '==', cleanUid)),
@@ -640,7 +650,17 @@ export async function fetchUserScopedFromFirestore(
       : safeListQuery('complaints', where('reporterId', '==', cleanUid)),
     isAdminUser
       ? safeListQuery('conversations')
-      : safeListQuery('conversations', where('participantIds', 'array-contains', cleanUid)),
+      : Promise.all([
+          safeListQuery('conversations', where('participantIds', 'array-contains', cleanUid)),
+          safeListQuery('conversations', where('tutorUid', '==', cleanUid)),
+        ]).then(([byParticipant, byTutor]) => {
+          const byId = new Map<string, Record<string, unknown>>()
+          for (const item of [...byParticipant, ...byTutor]) {
+            const key = typeof item.id === 'string' ? item.id : ''
+            if (key && !byId.has(key)) byId.set(key, item)
+          }
+          return Array.from(byId.values())
+        }),
     safeGetDoc(['users', cleanUid, 'private', 'info']),
   ])
 
@@ -653,9 +673,14 @@ export async function fetchUserScopedFromFirestore(
             `conversations/${convId}/messages`,
             where('participantIds', 'array-contains', cleanUid),
           )
+      const sortedMsgs = [...msgs].sort((a, b) => {
+        const ta = new Date(String(a.createdAt || 0)).getTime()
+        const tb = new Date(String(b.createdAt || 0)).getTime()
+        return ta - tb
+      })
       return {
         ...(conv as Partial<Conversation>),
-        messages: msgs as Conversation['messages'],
+        messages: sortedMsgs as Conversation['messages'],
       }
     }),
   )
@@ -674,6 +699,9 @@ export async function fetchUserScopedFromFirestore(
     enrollments: filterOutDemo(enrollments as Partial<Enrollment>[]),
     payments: filterOutDemo(payments as Partial<PaymentTransaction>[]),
     commissionAgreements: filterOutDemo(commissionAgreements as Partial<CommissionAgreement>[]),
+    paymentAgreementAcceptances: filterOutDemo(
+      paymentAgreementAcceptances as Partial<PaymentAgreementAcceptance>[],
+    ),
     tutorEarnings: filterOutDemo(tutorEarnings as Partial<TutorEarning>[]),
     liveClasses: filterOutDemo(liveClasses as Partial<LiveClass>[]),
     assessments: filterOutDemo(assessments as Partial<Assessment>[]),
@@ -829,12 +857,45 @@ export async function syncExportedSnapshotToFirestore(
             await setDoc(doc(db, 'commissionAgreements', id), {
               ...existingData,
               status: 'active',
+              acceptedAt: ag.acceptedAt || new Date().toISOString(),
               updatedAt: serverTimestamp(),
             })
           } catch (error) {
             handleFirestoreError(error, OperationType.UPDATE, `commissionAgreements/${id}`)
           }
         }
+      }
+    }
+  }
+
+  // Payment Agreement Acceptances (immutable for tutors; admins sync all)
+  const writableAcceptances = isAdminUser
+    ? payload.paymentAgreementAcceptances || []
+    : (payload.paymentAgreementAcceptances || []).filter(
+        (acc) => clampId(acc.tutorUid) === uid && acc.status === 'active',
+      )
+  for (const acc of writableAcceptances) {
+    const accId = clampId(acc.id)
+    if (!isAdminUser) {
+      try {
+        const existingSnap = await safeGetDoc(['paymentAgreementAcceptances', accId])
+        if (!existingSnap.exists()) {
+          await setDoc(
+            doc(db, 'paymentAgreementAcceptances', accId),
+            toFirestorePaymentAgreementAcceptance(acc, serverTimestamp(), true),
+          )
+        }
+      } catch (err) {
+        console.warn('Non-fatal paymentAgreementAcceptance sync warning:', err)
+      }
+    } else {
+      try {
+        await safeUpsertDoc(['paymentAgreementAcceptances', accId], (createdAtVal, isCreate) => {
+          const base = toFirestorePaymentAgreementAcceptance(acc, serverTimestamp(), isCreate)
+          return isCreate ? base : { ...base, createdAt: createdAtVal }
+        })
+      } catch (err) {
+        console.warn('Non-fatal paymentAgreementAcceptance admin sync warning:', err)
       }
     }
   }
@@ -1093,23 +1154,50 @@ export async function syncExportedSnapshotToFirestore(
   // Conversations & Master Gate members + messages
   const writableConversations = isAdminUser
     ? payload.conversations
-    : payload.conversations.filter((c) => c.participantIds.some((p) => clampId(p) === uid))
+    : payload.conversations.filter(
+        (c) =>
+          c.participantIds.some((p) => clampId(p) === uid) ||
+          (c.tutorUid ? clampId(c.tutorUid) === uid : false),
+      )
   for (const conv of writableConversations) {
     const convId = clampId(conv.id)
     const participantIds = clampStrList(conv.participantIds, 10, 128).map((p) => clampId(p))
     const creatorId = clampId(conv.participantIds[0] || uid)
-    await safeUpsertDoc(['conversations', convId], (createdAtVal, isCreate) => {
-      const base = toFirestoreConversation(conv, creatorId, serverTimestamp(), isCreate)
+    await safeUpsertDoc(['conversations', convId], (createdAtVal, isCreate, existingData) => {
+      const resolvedCreator =
+        typeof existingData?.creatorId === 'string' && existingData.creatorId
+          ? existingData.creatorId
+          : creatorId
+      const resolvedParticipants =
+        Array.isArray(existingData?.participantIds) && existingData.participantIds.length > 0
+          ? (existingData.participantIds as string[])
+          : participantIds
+      const base = toFirestoreConversation(
+        { ...conv, participantIds: resolvedParticipants },
+        resolvedCreator,
+        serverTimestamp(),
+        isCreate,
+      )
       return isCreate ? base : { ...base, createdAt: createdAtVal }
     })
 
     for (const pid of participantIds) {
+      const isSelf = pid === uid
+      if (!isAdminUser && !isSelf) continue
+      const memberRole: 'student' | 'tutor' | 'admin' =
+        isAdminUser && isSelf
+          ? 'admin'
+          : isSelf && (payload.currentUser.activeRole === 'tutor' || payload.currentUser.roles.includes('tutor'))
+            ? 'tutor'
+            : conv.tutorUid && clampId(conv.tutorUid) === pid
+              ? 'tutor'
+              : 'student'
       const memSnap = await safeGetDoc(['conversations', convId, 'members', pid])
       if (!memSnap.exists()) {
         try {
           await setDoc(doc(db, 'conversations', convId, 'members', pid), {
             uid: pid,
-            role: 'student',
+            role: memberRole,
             joinedAt: serverTimestamp(),
           })
         } catch (error) {
@@ -1120,21 +1208,33 @@ export async function syncExportedSnapshotToFirestore(
 
     for (const msg of conv.messages) {
       const msgId = clampId(msg.id)
-      if (!isAdminUser && clampId(msg.senderId) !== uid) continue
       const msgSnap = await safeGetDoc(['conversations', convId, 'messages', msgId])
       if (!msgSnap.exists()) {
+        if (!isAdminUser && clampId(msg.senderId) !== uid) continue
         try {
-          await setDoc(doc(db, 'conversations', convId, 'messages', msgId), {
-            id: msgId,
-            senderId: clampId(msg.senderId),
-            senderName: clampStr(msg.senderName, 120, 'User'),
-            senderRole: msg.senderRole,
-            participantIds,
-            body: clampStr(msg.body, 4000),
-            createdAt: serverTimestamp(),
-          })
+          await setDoc(
+            doc(db, 'conversations', convId, 'messages', msgId),
+            toFirestoreConversationMessage(msg, participantIds, serverTimestamp()),
+          )
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, `conversations/${convId}/messages/${msgId}`)
+        }
+      } else {
+        const existingMsg = msgSnap.data()
+        const shouldMarkRead =
+          Boolean(msg.isRead) &&
+          existingMsg.isRead !== true &&
+          (isAdminUser || clampId(msg.senderId) !== uid)
+        if (shouldMarkRead) {
+          try {
+            await setDoc(doc(db, 'conversations', convId, 'messages', msgId), {
+              ...existingMsg,
+              isRead: true,
+              readAt: clampStr(msg.readAt || new Date().toISOString(), 64),
+            })
+          } catch (error) {
+            console.warn('Non-fatal message read-receipt sync warning:', error)
+          }
         }
       }
     }

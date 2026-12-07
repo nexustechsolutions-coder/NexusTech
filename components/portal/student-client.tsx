@@ -92,10 +92,37 @@ export function StudentClassesClient({
 }: {
   classes: { cls: LiveClass; courseTitle: string; tutorName: string; recordingToken?: string }[]
 }) {
+  const router = useRouter()
   const [classList, setClassList] = useState(classes)
   const [tab, setTab] = useState<'upcoming' | 'completed' | 'cancelled'>('upcoming')
   const [activeClass, setActiveClass] = useState<{ id: string; title: string; courseTitle: string } | null>(null)
   const [activeRecording, setActiveRecording] = useState<{ token: string; title: string } | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+
+  useEffect(() => {
+    setClassList(classes)
+  }, [classes])
+
+  async function refreshLiveClasses() {
+    setRefreshing(true)
+    try {
+      const res = await fetch('/api/classes', { cache: 'no-store' })
+      if (res.ok) {
+        const data = (await res.json()) as { classes?: LiveClass[] }
+        if (Array.isArray(data.classes)) {
+          setClassList((prev) =>
+            prev.map((item) => {
+              const updated = data.classes!.find((c) => c.id === item.cls.id)
+              return updated ? { ...item, cls: updated } : item
+            }),
+          )
+        }
+      }
+      router.refresh()
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   const upcomingItems = classList.filter((item) =>
     item.cls.status === 'live' || item.cls.status === 'scheduled' || item.cls.status === 'postponed',
@@ -108,15 +135,20 @@ export function StudentClassesClient({
 
   return (
     <>
-      <div className="flex flex-wrap gap-2 border-b pb-3">
-        <Button type="button" size="sm" variant={tab === 'upcoming' ? 'default' : 'outline'} onClick={() => setTab('upcoming')}>
-          Upcoming & Live ({upcomingItems.length})
-        </Button>
-        <Button type="button" size="sm" variant={tab === 'completed' ? 'default' : 'outline'} onClick={() => setTab('completed')}>
-          Completed ({completedItems.length})
-        </Button>
-        <Button type="button" size="sm" variant={tab === 'cancelled' ? 'default' : 'outline'} onClick={() => setTab('cancelled')}>
-          Cancelled ({cancelledItems.length})
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant={tab === 'upcoming' ? 'default' : 'outline'} onClick={() => setTab('upcoming')}>
+            Upcoming & Live ({upcomingItems.length})
+          </Button>
+          <Button type="button" size="sm" variant={tab === 'completed' ? 'default' : 'outline'} onClick={() => setTab('completed')}>
+            Completed ({completedItems.length})
+          </Button>
+          <Button type="button" size="sm" variant={tab === 'cancelled' ? 'default' : 'outline'} onClick={() => setTab('cancelled')}>
+            Cancelled ({cancelledItems.length})
+          </Button>
+        </div>
+        <Button type="button" size="sm" variant="ghost" disabled={refreshing} onClick={refreshLiveClasses}>
+          {refreshing ? 'Refreshing...' : 'Refresh Status'}
         </Button>
       </div>
 
@@ -130,7 +162,15 @@ export function StudentClassesClient({
             <div key={cls.id} className="flex flex-col justify-between gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
               <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span className="font-medium capitalize text-foreground">{cls.status}</span>
+                  <span
+                    className={`rounded px-2 py-0.5 font-medium capitalize ${
+                      cls.status === 'live'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-muted text-foreground'
+                    }`}
+                  >
+                    {cls.status === 'live' ? 'Live Now' : cls.status}
+                  </span>
                   <span>·</span>
                   <span>{courseTitle}</span>
                   <span>·</span>
@@ -150,7 +190,7 @@ export function StudentClassesClient({
                     onClick={() => setActiveClass({ id: cls.id, title: cls.title, courseTitle })}
                   >
                     <Video className="size-4" aria-hidden="true" />
-                    {cls.status === 'live' ? 'Join Live Class' : 'Join Classroom'}
+                    {cls.status === 'live' ? 'Join Live Class' : 'Join Class'}
                   </Button>
                 )}
                 {cls.status === 'completed' && recordingToken && (

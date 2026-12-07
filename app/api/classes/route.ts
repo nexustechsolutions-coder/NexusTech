@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import {
@@ -6,7 +7,7 @@ import {
   DailyIntegrationError,
   provisionClassroomRoom,
 } from '@/lib/integrations/daily'
-import { hasAnyRole, isEmailVerifiedOrAdmin } from '@/lib/server/auth'
+import { getRawFirebaseToken, hasAnyRole, isEmailVerifiedOrAdmin } from '@/lib/server/auth'
 import {
   canUserJoinLiveClass,
   createLiveClass,
@@ -18,8 +19,8 @@ import {
   pushNotification,
   validateLiveClassSchedule,
 } from '@/lib/server/domain'
+import { persistLiveClassToFirestoreRest } from '@/lib/server/firestore-rest'
 import { getStore, persistStore } from '@/lib/server/store'
-import crypto from 'node:crypto'
 
 const scheduleSchema = z.object({
   action: z.literal('schedule'),
@@ -38,10 +39,19 @@ const statusSchema = z.object({
   recordingPath: z.string().optional(),
 })
 
-const joinSchema = z.object({
-  action: z.literal('join'),
+const startOrJoinSchema = z.object({
+  action: z.enum(['start', 'join']),
   classId: z.string().min(1),
 })
+
+async function extractFirebaseIdToken(req: NextRequest): Promise<string | undefined> {
+  const authHeader = req.headers.get('authorization')
+  if (authHeader?.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim()
+    if (bearer.split('.').length === 3) return bearer
+  }
+  return (await getRawFirebaseToken(req)) ?? undefined
+}
 
 export async function GET(req: NextRequest) {
   const user = await getAuthenticatedUser(req)
@@ -95,6 +105,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const idToken = await extractFirebaseIdToken(req)
     const raw = await req.json()
     if (raw.action === 'schedule') {
       if (!hasAnyRole(user, ['tutor', 'admin']) || !isVerifiedTutorAccount(user)) {
@@ -126,6 +137,10 @@ export async function POST(req: NextRequest) {
         provider: provisioned.provider,
       })
 
+      if (idToken) {
+        await persistLiveClassToFirestoreRest({ liveClass, idToken, isCreate: true }).catch(() => null)
+      }
+
       return NextResponse.json({ liveClass, room: provisioned }, { status: 201 })
     }
 
@@ -142,6 +157,10 @@ export async function POST(req: NextRequest) {
       const nowIso = new Date().toISOString()
       cls.status = parsed.data.status
       cls.updatedAt = nowIso
+      if (parsed.data.status === 'live' && !cls.startedAt) {
+        cls.startedAt = nowIso
+        cls.startedBy = user.firebaseUid || user.id
+      }
       if (parsed.data.status === 'completed') cls.completedAt = nowIso
       if (parsed.data.status === 'cancelled') cls.cancelledAt = nowIso
       if (parsed.data.recordingPath) cls.recordingPath = parsed.data.recordingPath
@@ -168,17 +187,26 @@ export async function POST(req: NextRequest) {
         })
       }
       persistStore()
+      if (idToken) {
+        await persistLiveClassToFirestoreRest({ liveClass: cls, idToken, isCreate: false }).catch(() => null)
+      }
       return NextResponse.json({ liveClass: cls })
     }
 
-    if (raw.action === 'join') {
-      const parsed = joinSchema.safeParse(raw)
+    if (raw.action === 'start' || raw.action === 'join') {
+      const parsed = startOrJoinSchema.safeParse(raw)
       if (!parsed.success) return NextResponse.json({ error: 'Class ID required.' }, { status: 400 })
       const store = getStore()
       const cls = store.liveClasses.find((c) => c.id === parsed.data.classId)
       if (!cls) return NextResponse.json({ error: 'Class not found.' }, { status: 404 })
 
       const accessCheck = canUserJoinLiveClass(user, cls, store)
+      if (parsed.data.action === 'start' && !accessCheck.isOwner) {
+        return NextResponse.json(
+          { error: 'Only the course tutor or administrator can start a live class.' },
+          { status: 403 },
+        )
+      }
       if (!accessCheck.allowed) {
         const isTerminalState = cls.status === 'cancelled' || cls.status === 'completed'
         return NextResponse.json(
@@ -187,20 +215,61 @@ export async function POST(req: NextRequest) {
         )
       }
 
+      let resolvedRoomName = cls.roomName || buildDailyRoomName(cls.id)
+      let resolvedRoomUrl = cls.roomUrl
+      if (accessCheck.isOwner && (!cls.roomUrl || parsed.data.action === 'start')) {
+        const provisioned = await provisionClassroomRoom({
+          classId: cls.id,
+          roomName: resolvedRoomName,
+          title: cls.title,
+          scheduledStartIso: cls.scheduledStart,
+          durationMinutes: cls.durationMinutes,
+        })
+        resolvedRoomName = provisioned.roomName
+        resolvedRoomUrl = provisioned.roomUrl
+      }
+
       const access = await createClassroomAccessToken({
-        roomName: cls.roomName,
-        roomUrl: cls.roomUrl,
+        roomName: resolvedRoomName,
+        roomUrl: resolvedRoomUrl,
         userId: user.id,
         userName: user.fullName,
         isOwner: accessCheck.isOwner,
       })
 
       const nowIso = new Date().toISOString()
-      if (accessCheck.isOwner && cls.status === 'scheduled') {
+      if (accessCheck.isOwner) {
+        const wasScheduled = cls.status === 'scheduled' || cls.status === 'postponed'
+        cls.roomName = resolvedRoomName
+        cls.roomUrl = access.roomUrl
+        cls.provider = 'daily'
         cls.status = 'live'
+        if (!cls.startedAt) cls.startedAt = nowIso
+        cls.startedBy = user.firebaseUid || user.id
         cls.updatedAt = nowIso
+        if (wasScheduled) {
+          for (const enr of store.enrollments.filter((e) => e.courseId === cls.courseId && e.status === 'active')) {
+            if (
+              Array.isArray(cls.authorizedStudentIds) &&
+              cls.authorizedStudentIds.length > 0 &&
+              !cls.authorizedStudentIds.includes(enr.studentId)
+            ) {
+              continue
+            }
+            pushNotification({
+              userId: enr.studentId,
+              category: 'live_class',
+              title: `Live class started: ${cls.title}`,
+              body: 'Your tutor has started the live classroom. Join now.',
+              link: '/student/classes',
+            })
+          }
+        }
         persistStore()
-      } else if (!accessCheck.isOwner) {
+        if (idToken) {
+          await persistLiveClassToFirestoreRest({ liveClass: cls, idToken, isCreate: false }).catch(() => null)
+        }
+      } else {
         const existing = cls.attendees.find((a) => matchesUserId(a.studentId, user))
         if (!existing) {
           cls.attendees.push({
@@ -212,10 +281,17 @@ export async function POST(req: NextRequest) {
           })
           cls.updatedAt = nowIso
           persistStore()
+          if (idToken) {
+            await persistLiveClassToFirestoreRest({ liveClass: cls, idToken, isCreate: false }).catch(() => null)
+          }
         }
       }
 
-      return NextResponse.json({ liveClass: cls, access })
+      return NextResponse.json({
+        liveClass: cls,
+        access,
+        started: parsed.data.action === 'start',
+      })
     }
 
     return NextResponse.json({ error: 'Unknown action.' }, { status: 400 })

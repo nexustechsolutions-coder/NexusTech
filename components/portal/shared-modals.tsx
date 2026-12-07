@@ -198,12 +198,14 @@ export function LiveClassroomModal({
   classId,
   classTitle,
   courseTitle,
+  action = 'join',
   onClose,
   onStatusUpdated,
 }: {
   classId: string
   classTitle: string
   courseTitle: string
+  action?: 'start' | 'join'
   onClose: () => void
   onStatusUpdated?: (updatedClass: LiveClass) => void
 }) {
@@ -255,7 +257,7 @@ export function LiveClassroomModal({
         const r = await fetch('/api/classes', {
           method: 'POST',
           headers,
-          body: JSON.stringify({ action: 'join', classId }),
+          body: JSON.stringify({ action, classId }),
           signal: controller.signal,
         })
         const d = (await r.json()) as {
@@ -301,7 +303,7 @@ export function LiveClassroomModal({
       active = false
       controller.abort()
     }
-  }, [classId, scheduleSyncToFirestore])
+  }, [action, classId, scheduleSyncToFirestore])
 
   useEffect(() => {
     const container = videoContainerRef.current

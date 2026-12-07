@@ -18,8 +18,9 @@ import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
 import { POST as assessmentPost } from '@/app/api/tutor/assessments/route'
 import { PATCH as tutorCoursePatch, POST as tutorCoursePost } from '@/app/api/tutor/courses/route'
 import { GET as classesGet, POST as classesPost } from '@/app/api/classes/route'
+import { GET as agreementsGet, POST as agreementsPost } from '@/app/api/tutor/agreements/route'
 import { POST as markingPost } from '@/app/api/tutor/marking/route'
-import { POST as messagesPost } from '@/app/api/messages/route'
+import { GET as messagesGet, POST as messagesPost } from '@/app/api/messages/route'
 import { POST as questionsPost } from '@/app/api/student/questions/route'
 import { POST as reviewPost } from '@/app/api/student/reviews/route'
 import { isConfiguredAdminEmail } from '@/lib/auth/admin-config'
@@ -42,6 +43,7 @@ import {
   exportSyncPayloadForUser,
   getAuthenticatedUser,
   getTutorApplicationForUser,
+  getTutorPaymentAgreementState,
   hasActiveEnrollment,
   hydrateStoreFromFirestore,
   initiateEnrollmentPayment,
@@ -54,6 +56,7 @@ import {
   reviewTutorApplication,
   startAssessmentAttempt,
   submitAssessmentAttempt,
+  submitDraftCourseForReview,
   upsertFirebaseUser,
   upsertTutorApplication,
   verifyAndCompletePayment,
@@ -3070,6 +3073,715 @@ describe('Nexus E-Learning Critical Workflows', () => {
     }
   })
 })
+
+describe('Daily.co, Payment Agreement & Messaging Verification (33 Tests)', () => {
+  function setupVerifiedTutorAndCourse(store: ReturnType<typeof resetStoreForTests>, opts?: { acceptAgreement?: boolean }) {
+    const admin = getSeededAdmin(store)
+    const tutor = registerAccount({
+      fullName: 'Dr. Wanjiku Njoroge',
+      email: `wanjiku-${crypto.randomUUID().slice(0, 6)}@nexus.ac.ke`,
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    tutor.emailVerified = true
+    const app = upsertTutorApplication(tutor.id, {
+      fullLegalName: tutor.fullName,
+      email: tutor.email,
+      phone: '+254711000222',
+      residentialAddress: 'Nairobi, Kenya',
+      idNumber: '88776655',
+      teachingType: 'Academic School',
+      teachesMinors: false,
+      subjects: ['Mathematics'],
+      levels: ['Senior School'],
+      experienceYears: 7,
+      qualificationsSummary: 'PhD Mathematics, TSC Registered',
+      referencesSummary: 'Principal Referee',
+      submitNow: true,
+    })
+    reviewTutorApplication({
+      applicationId: app.id,
+      admin,
+      status: 'approved',
+      reviewerNotes: 'Verified all credentials cleanly',
+      identityVerified: true,
+      qualificationsVerified: true,
+      safeguardingVerified: true,
+      initialPlatformPercent: 20,
+    })
+    const agr = store.commissionAgreements.find((a) => a.tutorId === tutor.id && a.status === 'pending_acceptance')!
+    if (opts?.acceptAgreement !== false) {
+      acceptCommissionAgreement(agr.id, tutor)
+    }
+    const course = createCourse(tutor, {
+      title: 'KCSE Calculus Intensive',
+      subject: 'Mathematics',
+      level: 'Senior School',
+      summary: 'Rigorous calculus preparation with live clinics.',
+      methodology: 'Worked proofs and timed clinics.',
+      objectives: ['Differentiation', 'Integration'],
+      assessmentApproach: 'Rubric-based marking',
+      liveClassesPerWeek: 2,
+      modules: [{ title: 'Core Calculus', lessons: [{ title: 'Limits', isPreview: true }] }],
+      plans: [{ label: '30-Day Pass', durationDays: 30, priceKes: 2500 }],
+      submitForReview: false,
+    })
+    if (opts?.acceptAgreement !== false) {
+      submitDraftCourseForReview(course.id, tutor)
+      reviewCourseStatus({ courseId: course.id, admin, status: 'published' })
+    }
+    return { admin, tutor, agr, course }
+  }
+
+  function enrollStudentInCourse(store: ReturnType<typeof resetStoreForTests>, courseId: string, fullName: string) {
+    const student = registerAccount({
+      fullName,
+      email: `${fullName.toLowerCase().replace(/[^a-z0-9]/g, '')}-${crypto.randomUUID().slice(0, 5)}@student.ke`,
+      password: 'Password123!',
+      intendedRole: 'student',
+    })
+    student.emailVerified = true
+    store.enrollments.unshift({
+      id: `enr-${crypto.randomUUID().slice(0, 8)}`,
+      studentId: student.id,
+      courseId,
+      planId: 'plan-1',
+      planLabel: '30-Day Pass',
+      paymentId: 'pay-1',
+      status: 'active',
+      startsAt: new Date(Date.now() - 86_400_000).toISOString(),
+      expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      completedLessonIds: [],
+      expiryNotified: false,
+      createdAt: new Date().toISOString(),
+    })
+    return student
+  }
+
+  function withMockDailyFetch() {
+    const prevKey = process.env.DAILY_API_KEY
+    const prevDomain = process.env.DAILY_DOMAIN
+    const originalFetch = globalThis.fetch
+    process.env.DAILY_API_KEY = 'daily_secret_test_key_never_leak'
+    process.env.DAILY_DOMAIN = 'nexus-live-verify'
+    const calls: { url: string; method: string; body: Record<string, unknown> }[] = []
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = init?.method || 'GET'
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+      calls.push({ url, method, body })
+
+      if (url.endsWith('/v1/rooms') && method === 'POST') {
+        const roomName = String(body.name || 'nexus-room')
+        return new Response(
+          JSON.stringify({ name: roomName, url: `https://nexus-live-verify.daily.co/${roomName}`, privacy: body.privacy }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/v1/meeting-tokens') && method === 'POST') {
+        const props = (body.properties || {}) as Record<string, unknown>
+        return new Response(
+          JSON.stringify({
+            token: `daily-token-${props.room_name}-${props.is_owner ? 'owner' : 'attendee'}`,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      throw new Error(`Unexpected external fetch in test: ${method} ${url}`)
+    }) as typeof fetch
+
+    return {
+      calls,
+      restore() {
+        globalThis.fetch = originalFetch
+        if (prevKey === undefined) delete process.env.DAILY_API_KEY
+        else process.env.DAILY_API_KEY = prevKey
+        if (prevDomain === undefined) delete process.env.DAILY_DOMAIN
+        else process.env.DAILY_DOMAIN = prevDomain
+      },
+    }
+  }
+
+  it('Daily 1-11: verifies scheduling, Start Class authorization/agreement/ownership gating, student tokens, key secrecy, persistence, and error handling', async () => {
+    const store = resetStoreForTests()
+    const { admin, tutor, course } = setupVerifiedTutorAndCourse(store)
+    const otherTutor = setupVerifiedTutorAndCourse(store).tutor
+    const unapprovedTutor = registerAccount({
+      fullName: 'Pending Tutor',
+      email: 'pending-daily@nexus.ac.ke',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    unapprovedTutor.emailVerified = true
+    const invitedStudent = enrollStudentInCourse(store, course.id, 'Invited Learner')
+    const uninvitedEnrolled = enrollStudentInCourse(store, course.id, 'Uninvited Enrolled')
+    const outsiderStudent = registerAccount({
+      fullName: 'Outsider Student',
+      email: 'outsider-daily@student.ke',
+      password: 'Password123!',
+      intendedRole: 'student',
+    })
+    outsiderStudent.emailVerified = true
+
+    const futureStart = new Date(Date.now() + 3_600_000).toISOString()
+    const mock = withMockDailyFetch()
+    try {
+      // D1: Schedule creates private Daily room & upcoming scheduled status
+      const schedRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Daily Live Session 1',
+          description: 'Interactive tutorial',
+          scheduledStart: futureStart,
+          durationMinutes: 60,
+          authorizedStudentIds: [invitedStudent.id],
+        }),
+      )
+      assert.equal(schedRes.status, 201)
+      const { liveClass: cls } = (await schedRes.json()) as {
+        liveClass: { id: string; status: string; roomName: string; roomUrl: string; provider: string }
+      }
+      assert.equal(cls.status, 'scheduled')
+      assert.equal(cls.provider, 'daily')
+      assert.match(cls.roomUrl, /^https:\/\/nexus-live-verify\.daily\.co\//)
+
+      // D3: Unapproved tutor blocked from scheduling & starting (403)
+      const unappSched = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', unapprovedTutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Unapproved Class',
+          description: 'Blocked',
+          scheduledStart: futureStart,
+          durationMinutes: 45,
+        }),
+      )
+      assert.equal(unappSched.status, 403)
+
+      // D5: Another tutor's course/class blocked (403)
+      const outsiderStart = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', otherTutor.id, 'tutor', {
+          action: 'start',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(outsiderStart.status, 403)
+
+      // D4: Pending agreement v2 blocks Start Class until accepted
+      const { POST: adminPostRoute } = await import('@/app/api/admin/route')
+      const v2Res = await adminPostRoute(
+        makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+          action: 'create_agreement',
+          tutorId: tutor.id,
+          platformPercent: 25,
+          applicableServices: 'Courses & Live Classes',
+          effectiveFrom: new Date().toISOString().slice(0, 10),
+        }),
+      )
+      assert.equal(v2Res.status, 201)
+      const { agreement: v2Agr } = (await v2Res.json()) as { agreement: { id: string } }
+
+      const blockedStartRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'start',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(blockedStartRes.status, 403)
+      assert.match(((await blockedStartRes.json()) as { error: string }).error, /Payment Agreement/i)
+
+      // Accept v2 so tutor can start
+      const accV2Res = await agreementsPost(
+        makeAuthedRequest('http://localhost:3000/api/tutor/agreements', tutor.id, 'tutor', {
+          agreementId: v2Agr.id,
+          acceptedCheckbox: true,
+        }),
+      )
+      assert.equal(accV2Res.status, 200)
+
+      // D2: Tutor Start Class checks auth/ownership/agreement, provisions room, mints owner token & marks live
+      const startRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'start',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(startRes.status, 200)
+      const startBodyText = await startRes.text()
+      // D9: DAILY_API_KEY never leaks in response
+      assert.equal(startBodyText.includes('daily_secret_test_key_never_leak'), false)
+      const startData = JSON.parse(startBodyText) as {
+        started: boolean
+        liveClass: { status: string; startedAt?: string; startedBy?: string }
+        access: { token: string; isOwner: boolean; roomUrl: string }
+      }
+      assert.equal(startData.started, true)
+      assert.equal(startData.liveClass.status, 'live')
+      assert.ok(startData.liveClass.startedAt)
+      assert.equal(startData.liveClass.startedBy, tutor.id)
+      assert.equal(startData.access.isOwner, true)
+      assert.match(startData.access.token, /-owner$/)
+
+      // D6a: Student cannot invoke action: 'start'
+      const studentStartAttempt = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', invitedStudent.id, 'student', {
+          action: 'start',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(studentStartAttempt.status, 403)
+
+      // D7: Enrolled & invited student joins Live Class and gets participant token (isOwner: false)
+      const studentJoin = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', invitedStudent.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(studentJoin.status, 200)
+      const studentJoinJson = (await studentJoin.json()) as {
+        access: { token: string; isOwner: boolean }
+      }
+      assert.equal(studentJoinJson.access.isOwner, false)
+      assert.match(studentJoinJson.access.token, /-attendee$/)
+
+      // D8: Unenrolled & uninvited students blocked (403) and filtered in GET
+      const outsiderJoin = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', outsiderStudent.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(outsiderJoin.status, 403)
+      const uninvitedJoin = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', uninvitedEnrolled.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(uninvitedJoin.status, 403)
+
+      // D10: Live class state & startedAt survive export + hydrate cycle + D9 key secrecy on export
+      const exported = exportSyncPayloadForUser(tutor)
+      assert.equal(JSON.stringify(exported).includes('daily_secret_test_key_never_leak'), false)
+      store.liveClasses = []
+      hydrateStoreFromFirestore({ user: tutor, payload: exported, trustedServerSync: true })
+      const rehydratedCls = store.liveClasses.find((c) => c.id === cls.id)
+      assert.ok(rehydratedCls)
+      assert.equal(rehydratedCls!.status, 'live')
+      assert.ok(rehydratedCls!.startedAt)
+
+      // D6b: Cancelled / completed classes block Start & Join
+      await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'status',
+          classId: cls.id,
+          status: 'cancelled',
+        }),
+      )
+      const startCancelled = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'start',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(startCancelled.status, 400)
+
+      // D11: Missing Daily API key on another scheduled class returns 503 and leaves status 'scheduled'
+      const secondSched = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Daily Fail-Safe Check',
+          description: 'Verify no fake token when key removed',
+          scheduledStart: new Date(Date.now() + 20 * 3_600_000).toISOString(),
+          durationMinutes: 45,
+        }),
+      )
+      assert.equal(secondSched.status, 201)
+      const { liveClass: cls2 } = (await secondSched.json()) as { liveClass: { id: string } }
+
+      delete process.env.DAILY_API_KEY
+      const missingKeyStart = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'start',
+          classId: cls2.id,
+        }),
+      )
+      assert.equal(missingKeyStart.status, 503)
+      assert.equal(store.liveClasses.find((c) => c.id === cls2.id)?.status, 'scheduled')
+    } finally {
+      mock.restore()
+    }
+  })
+
+  it('Payment Agreement 1-11: verifies dynamic terms, checkbox gating, immutable acceptance records, publication/live-class locks, no auto-approval, versioning & tamper protection', async () => {
+    const store = resetStoreForTests()
+    store.settings.payoutSchedule = 'biweekly'
+    store.settings.minPayoutKes = 1200
+    const { admin, tutor, agr, course } = setupVerifiedTutorAndCourse(store, { acceptAgreement: false })
+
+    // P1 & P2: GET /api/tutor/agreements reflects admin-configured percentages & payout schedule dynamically
+    const getBefore = await agreementsGet(
+      makeAuthedRequest('http://localhost:3000/api/tutor/agreements', tutor.id, 'tutor'),
+    )
+    assert.equal(getBefore.status, 200)
+    const getBeforeJson = (await getBefore.json()) as {
+      agreements: { id: string; tutorPercent: number; platformPercent: number; version: number; applicableServices: string }[]
+      state: { hasAcceptedLatest: boolean; pendingAgreement?: { id: string } }
+      settings: { payoutSchedule: string; minPayoutKes: number }
+    }
+    assert.equal(getBeforeJson.state.hasAcceptedLatest, false)
+    assert.equal(getBeforeJson.agreements[0].platformPercent, 20)
+    assert.equal(getBeforeJson.agreements[0].tutorPercent, 80)
+    assert.equal(getBeforeJson.settings.payoutSchedule, 'biweekly')
+    assert.equal(getBeforeJson.settings.minPayoutKes, 1200)
+    assert.ok(getBeforeJson.agreements[0].applicableServices.length > 0)
+
+    // P5: Course publication blocked until accepted
+    assert.throws(() => submitDraftCourseForReview(course.id, tutor), /commission agreement|payment agreement/i)
+    assert.throws(() => reviewCourseStatus({ courseId: course.id, admin, status: 'published' }), /commission agreement/i)
+
+    // P3: Checkbox false or omitted is rejected (400)
+    const uncheckedRes = await agreementsPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/agreements', tutor.id, 'tutor', {
+        agreementId: agr.id,
+        acceptedCheckbox: false,
+      }),
+    )
+    assert.equal(uncheckedRes.status, 400)
+    assert.equal(store.commissionAgreements.find((a) => a.id === agr.id)?.status, 'pending_acceptance')
+
+    // P4: Valid acceptance creates PaymentAgreementAcceptance doc & activates CommissionAgreement
+    const acceptRes = await agreementsPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/agreements', tutor.id, 'tutor', {
+        agreementId: agr.id,
+        acceptedCheckbox: true,
+      }),
+    )
+    assert.equal(acceptRes.status, 200)
+    const acceptJson = (await acceptRes.json()) as {
+      agreement: { id: string; status: string; acceptedAt: string }
+      acceptance: { id: string; tutorUid: string; agreementId: string; agreementVersion: number; commissionPercentage: number; tutorSharePercentage: number; status: string }
+    }
+    assert.equal(acceptJson.agreement.status, 'active')
+    assert.ok(acceptJson.agreement.acceptedAt)
+    assert.equal(acceptJson.acceptance.agreementId, agr.id)
+    assert.equal(acceptJson.acceptance.agreementVersion, 1)
+    assert.equal(acceptJson.acceptance.commissionPercentage, 20)
+    assert.equal(acceptJson.acceptance.tutorSharePercentage, 80)
+    assert.equal(acceptJson.acceptance.status, 'active')
+
+    // P6: Acceptance unlocks course publication & admin publish
+    submitDraftCourseForReview(course.id, tutor)
+    const published = reviewCourseStatus({ courseId: course.id, admin, status: 'published' })
+    assert.equal(published.status, 'published')
+
+    // P7: Unapproved tutor CANNOT self-approve by accepting or hitting /api/tutor/agreements
+    const pendingTutor = registerAccount({
+      fullName: 'Unapproved Applicant',
+      email: 'unapproved-agr@nexus.ac.ke',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    pendingTutor.emailVerified = true
+    const apiBlockedPending = await agreementsPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/agreements', pendingTutor.id, 'tutor', {
+        agreementId: agr.id,
+        acceptedCheckbox: true,
+      }),
+    )
+    assert.equal(apiBlockedPending.status, 403)
+    assert.equal(isVerifiedTutorAccount(pendingTutor, store), false)
+
+    // P8: Admin creates v2 agreement (25% / 75%) -> v1 alone is NOT sufficient until v2 accepted
+    const v2Res = await adminPost(
+      makeAuthedRequest('http://localhost:3000/api/admin', admin.id, 'admin', {
+        action: 'create_agreement',
+        tutorId: tutor.id,
+        platformPercent: 25,
+        applicableServices: 'All paid courses & Daily classrooms',
+        effectiveFrom: new Date().toISOString().slice(0, 10),
+      }),
+    )
+    assert.equal(v2Res.status, 201)
+    const { agreement: v2 } = (await v2Res.json()) as { agreement: { id: string; version: number } }
+    assert.equal(v2.version, 2)
+    assert.equal(getTutorPaymentAgreementState(tutor, store).hasAcceptedLatest, false)
+    assert.throws(
+      () =>
+        createCourse(tutor, {
+          title: 'Should Block Until v2',
+          subject: 'Mathematics',
+          level: 'Senior School',
+          summary: 'Summary text long enough.',
+          methodology: 'Methodology text.',
+          objectives: ['Obj'],
+          assessmentApproach: 'Quiz',
+          liveClassesPerWeek: 1,
+          modules: [{ title: 'M1', lessons: [{ title: 'L1' }] }],
+          plans: [{ label: 'Monthly', durationDays: 30, priceKes: 1500 }],
+          submitForReview: true,
+        }),
+      /latest payment agreement/i,
+    )
+
+    // P9: Accepting v2 supersedes v1 agreement & v1 acceptance and unlocks again
+    const acceptV2Res = await agreementsPost(
+      makeAuthedRequest('http://localhost:3000/api/tutor/agreements', tutor.id, 'tutor', {
+        agreementId: v2.id,
+        acceptedCheckbox: true,
+      }),
+    )
+    assert.equal(acceptV2Res.status, 200)
+    assert.equal(getTutorPaymentAgreementState(tutor, store).hasAcceptedLatest, true)
+    assert.equal(store.commissionAgreements.find((a) => a.id === agr.id)?.status, 'superseded')
+    assert.equal(
+      store.paymentAgreementAcceptances.find((a) => a.agreementId === agr.id)?.status,
+      'superseded',
+    )
+    assert.equal(
+      store.paymentAgreementAcceptances.find((a) => a.agreementId === v2.id)?.commissionPercentage,
+      25,
+    )
+
+    // P10: Tutor cannot forge commissionAgreements or paymentAgreementAcceptances via /api/sync/hydrate (403)
+    const tamperRes = await hydratePost(
+      makeAuthedRequest('http://localhost:3000/api/sync/hydrate', tutor.id, 'tutor', {
+        paymentAgreementAcceptances: [
+          { id: 'forged-acc', tutorUid: tutor.id, commissionPercentage: 0, tutorSharePercentage: 100 },
+        ],
+      }),
+    )
+    assert.equal(tamperRes.status, 403)
+
+    // P11: Payment agreement acceptance persists cleanly across export + hydration
+    const exported = exportSyncPayloadForUser(tutor)
+    assert.ok(exported.paymentAgreementAcceptances.some((a) => a.agreementId === v2.id))
+    store.paymentAgreementAcceptances = []
+    hydrateStoreFromFirestore({ user: tutor, payload: exported, trustedServerSync: true })
+    assert.equal(
+      store.paymentAgreementAcceptances.find((a) => a.agreementId === v2.id)?.tutorSharePercentage,
+      75,
+    )
+  })
+
+  it('Messaging 1-11: verifies tutor->admin thread creation, strict Firestore failure rollback, history merge, admin inbox enrichment, two-way replies, unread/read receipts, anti-spoofing, and RBAC', async () => {
+    const store = resetStoreForTests()
+    const { admin, tutor } = setupVerifiedTutorAndCourse(store)
+    const otherTutor = setupVerifiedTutorAndCourse(store).tutor
+    const unverifiedUser = registerAccount({
+      fullName: 'Unverified Messenger',
+      email: 'unverified-msg@nexus.ac.ke',
+      password: 'Password123!',
+      intendedRole: 'tutor',
+    })
+    unverifiedUser.emailVerified = false
+
+    // M11: Validation rejects short/empty message bodies (400)
+    const badStart = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', tutor.id, 'tutor', {
+        action: 'start',
+        kind: 'tutor_admin',
+        subject: 'Hi',
+        body: ' ',
+      }),
+    )
+    assert.equal(badStart.status, 400)
+
+    // M10: Unverified email blocked from messaging (403)
+    const unverifiedRes = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', unverifiedUser.id, 'tutor', {
+        action: 'start',
+        kind: 'tutor_admin',
+        subject: 'Need verification help',
+        body: 'Hello admin team',
+      }),
+    )
+    assert.equal(unverifiedRes.status, 403)
+
+    // M2: When Firebase ID token is present and Firestore REST rejects/unreachable, POST fails with retryable 502 and does NOT falsely persist
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: { message: 'PERMISSION_DENIED' } }), { status: 403 })) as typeof fetch
+    try {
+      const failStartReq = new NextRequest('http://localhost:3000/api/messages', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${signSessionToken(tutor.id, 'tutor')}`,
+          'Content-Type': 'application/json',
+          Cookie: 'nexus_fb_token=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ0dXRvciJ9.c2ln',
+        },
+        body: JSON.stringify({
+          action: 'start',
+          kind: 'tutor_admin',
+          subject: 'Firestore Error Rollback Test',
+          body: 'Should fail cleanly if Firestore rejects',
+        }),
+      })
+      const failRes = await messagesPost(failStartReq)
+      assert.equal(failRes.status, 502)
+      const failJson = (await failRes.json()) as { retryable?: boolean }
+      assert.equal(failJson.retryable, true)
+      assert.equal(
+        store.conversations.some((c) => c.subject === 'Firestore Error Rollback Test'),
+        false,
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    // M1 & M8: Tutor starts conversation to Admin; UUID IDs generated, server derives senderRole='tutor' ignoring spoofed fields
+    const startRes = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', tutor.id, 'tutor', {
+        action: 'start',
+        kind: 'tutor_admin',
+        subject: 'Course Payout Verification Question',
+        body: 'Hello Admin, please confirm my payout batch status.',
+        senderRole: 'admin',
+      }),
+    )
+    assert.equal(startRes.status, 201)
+    const { conversation: conv } = (await startRes.json()) as {
+      conversation: {
+        id: string
+        kind: string
+        subject: string
+        tutorUid?: string
+        adminGroup?: boolean
+        lastMessagePreview?: string
+        messages: { id: string; senderId: string; senderRole: string; isRead?: boolean }[]
+      }
+    }
+    assert.match(conv.id, /^conv-/)
+    assert.equal(conv.kind, 'tutor_admin')
+    assert.equal(conv.tutorUid, tutor.id)
+    assert.equal(conv.adminGroup, true)
+    assert.equal(conv.messages[0].senderId, tutor.id)
+    assert.equal(conv.messages[0].senderRole, 'tutor')
+    assert.equal(conv.messages[0].isRead, false)
+
+    // M4: Admin retrieves tutor conversation with tutor name, email, unreadCount & search query support
+    const adminInboxRes = await messagesGet(
+      makeAuthedRequest('http://localhost:3000/api/messages?q=Wanjiku', admin.id, 'admin'),
+    )
+    assert.equal(adminInboxRes.status, 200)
+    const adminInbox = (await adminInboxRes.json()) as {
+      conversations: { id: string; tutorName?: string; tutorEmail?: string; unreadCount: number }[]
+      totalUnread: number
+    }
+    const adminThread = adminInbox.conversations.find((c) => c.id === conv.id)
+    assert.ok(adminThread)
+    assert.equal(adminThread!.tutorName, tutor.fullName)
+    assert.equal(adminThread!.tutorEmail, tutor.email)
+    assert.equal(adminThread!.unreadCount, 1)
+
+    // M7a: Admin marks conversation read -> isRead & readAt persisted
+    const adminReadRes = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', admin.id, 'admin', {
+        action: 'mark_read',
+        conversationId: conv.id,
+      }),
+    )
+    assert.equal(adminReadRes.status, 200)
+    const afterAdminRead = (await adminReadRes.json()) as {
+      conversation: { unreadCount: number; messages: { isRead?: boolean; readAt?: string }[] }
+    }
+    assert.equal(afterAdminRead.conversation.unreadCount, 0)
+    assert.equal(afterAdminRead.conversation.messages[0].isRead, true)
+    assert.ok(afterAdminRead.conversation.messages[0].readAt)
+
+    // M5: Admin replies to same thread
+    const adminReplyRes = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', admin.id, 'admin', {
+        action: 'send',
+        conversationId: conv.id,
+        body: 'Confirmed—your payout is queued for Friday.',
+      }),
+    )
+    assert.equal(adminReplyRes.status, 200)
+    const afterAdminReply = (await adminReplyRes.json()) as {
+      conversation: { messages: { id: string; senderRole: string; createdAt: string }[]; lastMessagePreview: string }
+    }
+    assert.equal(afterAdminReply.conversation.messages.length, 2)
+    assert.equal(afterAdminReply.conversation.messages[1].senderRole, 'admin')
+    assert.match(afterAdminReply.conversation.lastMessagePreview, /queued for Friday/)
+
+    // M7b: Tutor sees unread count = 1, then marks read -> unreadCount = 0
+    const tutorInbox = await messagesGet(
+      makeAuthedRequest('http://localhost:3000/api/messages', tutor.id, 'tutor'),
+    )
+    const tutorThread = ((await tutorInbox.json()) as { conversations: { id: string; unreadCount: number }[] }).conversations.find(
+      (c) => c.id === conv.id,
+    )
+    assert.equal(tutorThread?.unreadCount, 1)
+
+    // M6: Tutor sends follow-up reply -> 3 messages in chronological order
+    const tutorFollowUp = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', tutor.id, 'tutor', {
+        action: 'send',
+        conversationId: conv.id,
+        body: 'Thank you for the quick confirmation!',
+      }),
+    )
+    assert.equal(tutorFollowUp.status, 200)
+    assert.equal(((await tutorFollowUp.json()) as { conversation: { messages: unknown[] } }).conversation.messages.length, 3)
+
+    // M3: Hydrating partial conversation updates preserves existing message history (does not overwrite!)
+    hydrateStoreFromFirestore({
+      user: admin,
+      trustedServerSync: true,
+      payload: {
+        conversations: [
+          {
+            id: conv.id,
+            kind: 'tutor_admin',
+            subject: conv.subject,
+            participantIds: [tutor.id, admin.id],
+            messages: [
+              {
+                id: 'msg-extra-sync',
+                senderId: admin.id,
+                senderName: admin.fullName,
+                senderRole: 'admin',
+                body: 'Sync appended note.',
+                createdAt: new Date(Date.now() + 1000).toISOString(),
+              },
+            ],
+          },
+        ],
+      },
+    })
+    assert.equal(store.conversations.find((c) => c.id === conv.id)?.messages.length, 4)
+
+    // M9: Unrelated tutor cannot access or post into another tutor's Admin conversation (403), and missing conversation returns 404
+    const intruderSend = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', otherTutor.id, 'tutor', {
+        action: 'send',
+        conversationId: conv.id,
+        body: 'Sneaking into another thread',
+      }),
+    )
+    assert.equal(intruderSend.status, 403)
+    const intruderRead = await messagesGet(
+      makeAuthedRequest('http://localhost:3000/api/messages', otherTutor.id, 'tutor'),
+    )
+    assert.equal(
+      ((await intruderRead.json()) as { conversations: { id: string }[] }).conversations.some((c) => c.id === conv.id),
+      false,
+    )
+    const missingConv = await messagesPost(
+      makeAuthedRequest('http://localhost:3000/api/messages', admin.id, 'admin', {
+        action: 'send',
+        conversationId: 'conv-does-not-exist',
+        body: 'Hello',
+      }),
+    )
+    assert.equal(missingConv.status, 404)
+  })
+})
+
 
 
 

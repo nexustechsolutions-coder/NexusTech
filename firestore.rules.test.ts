@@ -81,5 +81,18 @@ test('Firestore Rules enforce all Phase 1 blueprint collections and Dirty Dozen 
     rulesSource.includes("(!('authorizedStudentIds' in data) || isValidStringList(data.authorizedStudentIds, 200))"),
     'Missing bounded authorizedStudentIds check in isValidLiveClass',
   )
-})
 
+  // Verify PaymentAgreementAcceptance collection is hardened and immutable to tutors
+  assert.ok(
+    rulesSource.includes('function isValidPaymentAgreementAcceptance(data)') &&
+      rulesSource.includes('match /paymentAgreementAcceptances/{acceptanceId}'),
+    'Missing PaymentAgreementAcceptance schema validation and collection match rule',
+  )
+
+  // Verify conversation message edits can only update read state, never body or senderId
+  assert.ok(
+    rulesSource.includes("incoming().body == existing().body") &&
+      rulesSource.includes("incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt'])"),
+    'Missing immutability guard on conversation messages read-status updates',
+  )
+})

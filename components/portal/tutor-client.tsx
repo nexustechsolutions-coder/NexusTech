@@ -40,6 +40,7 @@ import type {
   DifficultyLevel,
   EducationLevel,
   LiveClass,
+  PaymentAgreementAcceptance,
   Question,
   QuestionKind,
   ResourceKind,
@@ -1455,6 +1456,7 @@ export function TutorClassesClient({
   courses,
   classes: initialClasses,
   enrolledStudentsByCourse = {},
+  hasAcceptedAgreement = true,
 }: {
   courses: Course[]
   classes: LiveClass[]
@@ -1462,9 +1464,10 @@ export function TutorClassesClient({
     string,
     { studentId: string; studentName: string; email: string }[]
   >
+  hasAcceptedAgreement?: boolean
 }) {
   const router = useRouter()
-  const { scheduleSyncToFirestore } = useFirebase()
+  const { scheduleSyncToFirestore, syncNowToFirestore } = useFirebase()
   const [classes, setClasses] = useState<LiveClass[]>(initialClasses)
   const [courseId, setCourseId] = useState(courses[0]?.id || '')
   const [title, setTitle] = useState('')
@@ -1476,10 +1479,25 @@ export function TutorClassesClient({
   const [inviteAllEnrolled, setInviteAllEnrolled] = useState(true)
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([])
   const [statusTab, setStatusTab] = useState<'upcoming' | 'live' | 'completed' | 'cancelled' | 'all'>('upcoming')
-  const [activeClass, setActiveClass] = useState<{ id: string; title: string; courseTitle: string } | null>(null)
+  const [activeClass, setActiveClass] = useState<{
+    id: string
+    title: string
+    courseTitle: string
+    action: 'start' | 'join'
+  } | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [msg, setMsg] = useState('')
   const [errMsg, setErrMsg] = useState('')
+
+  useEffect(() => {
+    setClasses(initialClasses)
+  }, [initialClasses])
+
+  useEffect(() => {
+    if (!courseId && courses[0]?.id) {
+      setCourseId(courses[0].id)
+    }
+  }, [courseId, courses])
 
   const courseStudents = enrolledStudentsByCourse[courseId] || []
 
@@ -1555,6 +1573,7 @@ export function TutorClassesClient({
         setInviteAllEnrolled(true)
         setStatusTab('upcoming')
         setMsg('Live class and Daily.co room created. Enrolled students have been notified.')
+        await syncNowToFirestore().catch(() => {})
         scheduleSyncToFirestore()
         router.refresh()
       } else {
@@ -1586,7 +1605,7 @@ export function TutorClassesClient({
     const data = await res.json()
     if (res.ok && data.liveClass) {
       setClasses((prev) => prev.map((c) => (c.id === classId ? data.liveClass : c)))
-      scheduleSyncToFirestore()
+      await syncNowToFirestore().catch(() => {})
       router.refresh()
     } else if (data.error) {
       setErrMsg(data.error)
@@ -1594,7 +1613,8 @@ export function TutorClassesClient({
   }
 
   const upcomingCount = classes.filter((c) => c.status === 'scheduled' || c.status === 'postponed').length
-  const liveCount = classes.filter((c) => c.status === 'live').length
+  const liveClasses = classes.filter((c) => c.status === 'live')
+  const liveCount = liveClasses.length
   const completedCount = classes.filter((c) => c.status === 'completed').length
   const cancelledCount = classes.filter((c) => c.status === 'cancelled').length
 
@@ -1607,248 +1627,325 @@ export function TutorClassesClient({
   })
 
   return (
-    <div className="grid gap-6 lg:grid-cols-3">
-      <form onSubmit={schedule} className="flex flex-col gap-3 rounded-xl border bg-card p-5 lg:col-span-1">
-        <h2 className="font-semibold">Schedule New Live Class</h2>
-        <div className="flex flex-col gap-1">
-          <label htmlFor="live-course" className="text-xs font-medium text-muted-foreground">
-            Course
-          </label>
-          <select
-            id="live-course"
-            value={courseId}
-            onChange={(e) => {
-              setCourseId(e.target.value)
-              setSelectedStudentIds([])
-            }}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-          >
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>{c.title}</option>
-            ))}
-          </select>
+    <div className="flex flex-col gap-4">
+      {!hasAcceptedAgreement && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs">
+          <Lock className="size-4 text-warning" />
+          <span>
+            Accept your active Platform Payment Agreement before clicking <strong>Start Class</strong> to open live Daily.co video sessions.
+          </span>
         </div>
+      )}
 
-        <div className="flex flex-col gap-1">
-          <label htmlFor="live-title" className="text-xs font-medium text-muted-foreground">
-            Class title
-          </label>
-          <input
-            id="live-title"
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g. Calculus Problem Solving Clinic"
-            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-          />
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <label htmlFor="live-description" className="text-xs font-medium text-muted-foreground">
-            Description / Agenda
-          </label>
-          <textarea
-            id="live-description"
-            rows={2}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Topics covered and student preparation..."
-            className="rounded-lg border border-input bg-background p-2.5 text-sm"
-          />
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <div className="flex flex-col gap-1">
-            <label htmlFor="live-date" className="text-xs font-medium text-muted-foreground">
-              Date
-            </label>
-            <input
-              id="live-date"
-              type="date"
-              required
-              value={classDate}
-              onChange={(e) => setClassDate(e.target.value)}
-              className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="live-time" className="text-xs font-medium text-muted-foreground">
-              Start time
-            </label>
-            <input
-              id="live-time"
-              type="time"
-              required
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <label htmlFor="live-duration" className="text-xs font-medium text-muted-foreground">
-            Duration (minutes)
-          </label>
-          <input
-            id="live-duration"
-            type="number"
-            min={10}
-            max={300}
-            value={durationMinutes}
-            onChange={(e) => setDurationMinutes(Number(e.target.value))}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-          />
-        </div>
-
-        <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
-          <p className="text-xs font-medium">Authorized Enrolled Students ({courseStudents.length})</p>
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={inviteAllEnrolled}
-              onChange={(e) => setInviteAllEnrolled(e.target.checked)}
-              className="size-3.5 accent-[var(--brand-royal)]"
-            />
-            All actively enrolled students in this course
-          </label>
-          {!inviteAllEnrolled && (
-            <div className="mt-1 flex max-h-32 flex-col gap-1.5 overflow-y-auto border-t pt-2">
-              {courseStudents.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No active student enrollments for this course yet.</p>
-              ) : (
-                courseStudents.map((stu) => (
-                  <label key={stu.studentId} className="flex items-center gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={selectedStudentIds.includes(stu.studentId)}
-                      onChange={() => toggleStudent(stu.studentId)}
-                      className="size-3.5 accent-[var(--brand-royal)]"
-                    />
-                    <span className="truncate">{stu.studentName}{stu.email ? ` (${stu.email})` : ''}</span>
-                  </label>
-                ))
-              )}
+      {liveCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm">
+          <div className="flex items-center gap-2">
+            <span className="inline-block size-2.5 animate-pulse rounded-full bg-emerald-500" />
+            <div>
+              <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+                Active Live Classroom: {liveClasses[0].title}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Room <span className="font-mono">{liveClasses[0].roomName}</span> · {liveClasses[0].attendees.length} participant(s) joined
+              </p>
             </div>
-          )}
-        </div>
-
-        {overlappingClass && (
-          <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200">
-            Time conflict with &ldquo;{overlappingClass.title}&rdquo;. Choose another slot to schedule.
-          </p>
-        )}
-
-        {errMsg && (
-          <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
-            {errMsg}
-          </p>
-        )}
-        {msg && (
-          <p role="status" className="rounded-lg border border-brand-royal/30 bg-brand-royal/10 p-2.5 text-xs text-brand-royal">
-            {msg}
-          </p>
-        )}
-        <Button type="submit" disabled={!courses.length || submitting || Boolean(overlappingClass)}>
-          {submitting ? 'Provisioning Daily.co Room...' : 'Schedule Live Class'}
-        </Button>
-      </form>
-
-      <div className="flex flex-col gap-4 lg:col-span-2">
-        <div className="flex flex-wrap gap-2 border-b pb-3">
-          {(
-            [
-              { id: 'upcoming', label: `Upcoming Classes (${upcomingCount})` },
-              { id: 'live', label: `Live Now (${liveCount})` },
-              { id: 'completed', label: `Completed Classes (${completedCount})` },
-              { id: 'cancelled', label: `Cancelled (${cancelledCount})` },
-              { id: 'all', label: `Class History (${classes.length})` },
-            ] as const
-          ).map((tab) => (
-            <Button
-              key={tab.id}
-              type="button"
-              size="sm"
-              variant={statusTab === tab.id ? 'default' : 'outline'}
-              onClick={() => setStatusTab(tab.id)}
-            >
-              {tab.label}
-            </Button>
-          ))}
-        </div>
-
-        {filteredClasses.length === 0 ? (
-          <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">
-            No classes in this view. Schedule a new live class or switch tabs above.
           </div>
-        ) : (
-          filteredClasses.map((cls) => {
-            const courseName = courses.find((c) => c.id === cls.courseId)?.title || cls.courseId
-            const canJoin = cls.status === 'scheduled' || cls.status === 'live' || cls.status === 'postponed'
-            return (
-              <div key={cls.id} className="rounded-xl border bg-card p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs text-muted-foreground">
-                      {courseName} · <span className="font-semibold capitalize text-foreground">{cls.status}</span> · {formatDateTime(cls.scheduledStart)} ({cls.durationMinutes} min)
-                    </p>
-                    <h3 className="mt-1 font-semibold">{cls.title}</h3>
-                    {cls.description && (
-                      <p className="mt-1 text-xs text-muted-foreground">{cls.description}</p>
-                    )}
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      Room: <span className="font-mono">{cls.roomName}</span> ·{' '}
-                      {cls.authorizedStudentIds?.length
-                        ? `${cls.authorizedStudentIds.length} invited student(s)`
-                        : 'All enrolled students'}{' '}
-                      · Attendees: {cls.attendees.length}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {canJoin && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => setActiveClass({ id: cls.id, title: cls.title, courseTitle: courseName })}
-                      >
-                        <Video className="size-4" />
-                        {cls.status === 'live' ? 'Join Live Classroom' : 'Start & Host Class'}
-                      </Button>
-                    )}
-                    {cls.status === 'scheduled' && (
-                      <Button type="button" size="sm" variant="outline" onClick={() => updateStatus(cls.id, 'live')}>
-                        Mark Live
-                      </Button>
-                    )}
-                    {(cls.status === 'scheduled' || cls.status === 'live' || cls.status === 'postponed') && (
-                      <Button type="button" size="sm" variant="outline" onClick={() => updateStatus(cls.id, 'completed')}>
-                        Complete
-                      </Button>
-                    )}
-                    {(cls.status === 'scheduled' || cls.status === 'postponed') && (
-                      <Button type="button" size="sm" variant="ghost" onClick={() => updateStatus(cls.id, 'cancelled')}>
-                        Cancel
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                {cls.attendees.length > 0 && (
-                  <div className="mt-3 border-t pt-2 text-xs text-muted-foreground">
-                    Attendance: {cls.attendees.map((a) => `${a.studentName} (${a.status})`).join(', ')}
-                  </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() =>
+              setActiveClass({
+                id: liveClasses[0].id,
+                title: liveClasses[0].title,
+                courseTitle: courses.find((c) => c.id === liveClasses[0].courseId)?.title || liveClasses[0].courseId,
+                action: 'join',
+              })
+            }
+          >
+            <Video className="size-4" />
+            Join Class
+          </Button>
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <form onSubmit={schedule} className="flex flex-col gap-3 rounded-xl border bg-card p-5 lg:col-span-1">
+          <h2 className="font-semibold">Schedule a Class</h2>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="live-course" className="text-xs font-medium text-muted-foreground">
+              Course
+            </label>
+            <select
+              id="live-course"
+              value={courseId}
+              onChange={(e) => {
+                setCourseId(e.target.value)
+                setSelectedStudentIds([])
+              }}
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+            >
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>{c.title}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="live-title" className="text-xs font-medium text-muted-foreground">
+              Class title
+            </label>
+            <input
+              id="live-title"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Calculus Problem Solving Clinic"
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="live-description" className="text-xs font-medium text-muted-foreground">
+              Description / Agenda
+            </label>
+            <textarea
+              id="live-description"
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Topics covered and student preparation..."
+              className="rounded-lg border border-input bg-background p-2.5 text-sm"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="live-date" className="text-xs font-medium text-muted-foreground">
+                Date
+              </label>
+              <input
+                id="live-date"
+                type="date"
+                required
+                value={classDate}
+                onChange={(e) => setClassDate(e.target.value)}
+                className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="live-time" className="text-xs font-medium text-muted-foreground">
+                Start time
+              </label>
+              <input
+                id="live-time"
+                type="time"
+                required
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="h-9 rounded-lg border border-input bg-background px-2.5 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="live-duration" className="text-xs font-medium text-muted-foreground">
+              Duration (minutes)
+            </label>
+            <input
+              id="live-duration"
+              type="number"
+              min={10}
+              max={300}
+              value={durationMinutes}
+              onChange={(e) => setDurationMinutes(Number(e.target.value))}
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
+            <p className="text-xs font-medium">Authorized Enrolled Students ({courseStudents.length})</p>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={inviteAllEnrolled}
+                onChange={(e) => setInviteAllEnrolled(e.target.checked)}
+                className="size-3.5 accent-[var(--brand-royal)]"
+              />
+              All actively enrolled students in this course
+            </label>
+            {!inviteAllEnrolled && (
+              <div className="mt-1 flex max-h-32 flex-col gap-1.5 overflow-y-auto border-t pt-2">
+                {courseStudents.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No active student enrollments for this course yet.</p>
+                ) : (
+                  courseStudents.map((stu) => (
+                    <label key={stu.studentId} className="flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={selectedStudentIds.includes(stu.studentId)}
+                        onChange={() => toggleStudent(stu.studentId)}
+                        className="size-3.5 accent-[var(--brand-royal)]"
+                      />
+                      <span className="truncate">{stu.studentName}{stu.email ? ` (${stu.email})` : ''}</span>
+                    </label>
+                  ))
                 )}
               </div>
-            )
-          })
-        )}
+            )}
+          </div>
+
+          {overlappingClass && (
+            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200">
+              Time conflict with &ldquo;{overlappingClass.title}&rdquo;. Choose another slot to schedule.
+            </p>
+          )}
+
+          {errMsg && (
+            <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+              {errMsg}
+            </p>
+          )}
+          {msg && (
+            <p role="status" className="rounded-lg border border-brand-royal/30 bg-brand-royal/10 p-2.5 text-xs text-brand-royal">
+              {msg}
+            </p>
+          )}
+          <Button type="submit" disabled={!courses.length || submitting || Boolean(overlappingClass)}>
+            {submitting ? 'Provisioning Daily.co Room...' : 'Schedule a Class'}
+          </Button>
+        </form>
+
+        <div className="flex flex-col gap-4 lg:col-span-2">
+          <div className="flex flex-wrap gap-2 border-b pb-3">
+            {(
+              [
+                { id: 'upcoming', label: `Upcoming Classes (${upcomingCount})` },
+                { id: 'live', label: `Live Now (${liveCount})` },
+                { id: 'completed', label: `Completed Classes (${completedCount})` },
+                { id: 'cancelled', label: `Cancelled Classes (${cancelledCount})` },
+                { id: 'all', label: `All (${classes.length})` },
+              ] as const
+            ).map((tab) => (
+              <Button
+                key={tab.id}
+                type="button"
+                size="sm"
+                variant={statusTab === tab.id ? 'default' : 'outline'}
+                onClick={() => setStatusTab(tab.id)}
+              >
+                {tab.label}
+              </Button>
+            ))}
+          </div>
+
+          {filteredClasses.length === 0 ? (
+            <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">
+              No classes in this view. Schedule a new live class or switch tabs above.
+            </div>
+          ) : (
+            filteredClasses.map((cls) => {
+              const courseName = courses.find((c) => c.id === cls.courseId)?.title || cls.courseId
+              const isLive = cls.status === 'live'
+              const canStart = cls.status === 'scheduled' || cls.status === 'postponed'
+              return (
+                <div key={cls.id} className="rounded-xl border bg-card p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>{courseName}</span>
+                        <span>·</span>
+                        <span
+                          className={`rounded px-2 py-0.5 font-semibold capitalize ${
+                            isLive
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : cls.status === 'cancelled'
+                                ? 'bg-destructive/10 text-destructive'
+                                : 'bg-muted text-foreground'
+                          }`}
+                        >
+                          {isLive ? 'Live Now' : cls.status}
+                        </span>
+                        <span>·</span>
+                        <span>{formatDateTime(cls.scheduledStart)} ({cls.durationMinutes} min)</span>
+                      </div>
+                      <h3 className="mt-1 font-semibold">{cls.title}</h3>
+                      {cls.description && (
+                        <p className="mt-1 text-xs text-muted-foreground">{cls.description}</p>
+                      )}
+                      <p className="mt-1.5 text-xs text-muted-foreground">
+                        Room: <span className="font-mono">{cls.roomName}</span> ·{' '}
+                        {cls.authorizedStudentIds?.length
+                          ? `${cls.authorizedStudentIds.length} invited student(s)`
+                          : 'All enrolled students'}{' '}
+                        · Attendees: {cls.attendees.length}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {canStart && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            setActiveClass({
+                              id: cls.id,
+                              title: cls.title,
+                              courseTitle: courseName,
+                              action: 'start',
+                            })
+                          }
+                        >
+                          <Video className="size-4" />
+                          Start Class
+                        </Button>
+                      )}
+                      {isLive && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            setActiveClass({
+                              id: cls.id,
+                              title: cls.title,
+                              courseTitle: courseName,
+                              action: 'join',
+                            })
+                          }
+                        >
+                          <Video className="size-4" />
+                          Join Class
+                        </Button>
+                      )}
+                      {(cls.status === 'scheduled' || cls.status === 'live' || cls.status === 'postponed') && (
+                        <Button type="button" size="sm" variant="outline" onClick={() => updateStatus(cls.id, 'completed')}>
+                          Complete
+                        </Button>
+                      )}
+                      {(cls.status === 'scheduled' || cls.status === 'postponed') && (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => updateStatus(cls.id, 'cancelled')}>
+                          Cancel
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {cls.attendees.length > 0 && (
+                    <div className="mt-3 border-t pt-2 text-xs text-muted-foreground">
+                      Attendance: {cls.attendees.map((a) => `${a.studentName} (${a.status})`).join(', ')}
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
       </div>
 
       {activeClass && (
         <LiveClassroomModal
-          key={activeClass.id}
+          key={`${activeClass.id}-${activeClass.action}`}
           classId={activeClass.id}
           classTitle={activeClass.title}
           courseTitle={activeClass.courseTitle}
+          action={activeClass.action}
           onStatusUpdated={(updated) =>
             setClasses((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
           }
@@ -2665,75 +2762,303 @@ export function TutorMarkingClient({
   )
 }
 
-export function TutorEarningsClient({
+export function TutorPaymentAgreementPanel({
   agreements: initialAgreements,
+  acceptances: initialAcceptances = [],
+  payoutSchedule = 'weekly',
+  minPayoutKes = 500,
 }: {
   agreements: CommissionAgreement[]
+  acceptances?: PaymentAgreementAcceptance[]
+  payoutSchedule?: 'weekly' | 'biweekly'
+  minPayoutKes?: number
 }) {
   const router = useRouter()
   const { syncNowToFirestore } = useFirebase()
-  const [agreements, setAgreements] = useState(initialAgreements)
+  const [agreements, setAgreements] = useState<CommissionAgreement[]>(initialAgreements)
+  const [acceptances, setAcceptances] = useState<PaymentAgreementAcceptance[]>(initialAcceptances)
+  const [schedule, setSchedule] = useState<'weekly' | 'biweekly'>(payoutSchedule)
+  const [minPayout, setMinPayout] = useState(minPayoutKes)
+  const [agreedChecked, setAgreedChecked] = useState(false)
+  const [showFullAgreement, setShowFullAgreement] = useState(false)
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
 
   useEffect(() => {
     setAgreements(initialAgreements)
   }, [initialAgreements])
 
+  useEffect(() => {
+    setAcceptances(initialAcceptances)
+  }, [initialAcceptances])
+
+  useEffect(() => {
+    let active = true
+    async function loadLatest() {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+        const headers: Record<string, string> = {}
+        if (idToken) headers.Authorization = `Bearer ${idToken}`
+        const res = await fetch('/api/tutor/agreements', { headers, cache: 'no-store' })
+        if (!res.ok || !active) return
+        const data = (await res.json()) as {
+          agreements?: CommissionAgreement[]
+          acceptances?: PaymentAgreementAcceptance[]
+          settings?: { payoutSchedule?: 'weekly' | 'biweekly'; minPayoutKes?: number }
+        }
+        if (!active) return
+        if (Array.isArray(data.agreements)) setAgreements(data.agreements)
+        if (Array.isArray(data.acceptances)) setAcceptances(data.acceptances)
+        if (data.settings?.payoutSchedule) setSchedule(data.settings.payoutSchedule)
+        if (typeof data.settings?.minPayoutKes === 'number') setMinPayout(data.settings.minPayoutKes)
+      } catch {
+        // Keep SSR hydrated props on transient failure
+      }
+    }
+    void loadLatest()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const sortedAgreements = [...agreements].sort((a, b) => b.version - a.version)
+  const latestAgreement = sortedAgreements[0]
+  const pendingAgreement = sortedAgreements.find((a) => a.status === 'pending_acceptance')
+  const activeAgreement =
+    latestAgreement && latestAgreement.status === 'active' && !pendingAgreement
+      ? latestAgreement
+      : undefined
+  const activeAcceptance = activeAgreement
+    ? acceptances.find((acc) => acc.agreementId === activeAgreement.id && acc.status === 'active') ||
+      acceptances.find(
+        (acc) => acc.agreementVersion === activeAgreement.version && acc.status === 'active',
+      )
+    : undefined
+
   async function acceptAgreement(agreementId: string) {
+    if (!agreedChecked) {
+      setErr('Please tick the confirmation checkbox after reviewing the terms.')
+      return
+    }
     setBusyId(agreementId)
     setMsg('')
+    setErr('')
     try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (idToken) headers.Authorization = `Bearer ${idToken}`
+
       const res = await fetch('/api/tutor/agreements', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agreementId }),
+        headers,
+        body: JSON.stringify({ agreementId, acceptedCheckbox: true }),
       })
       const data = await res.json()
-      if (res.ok) {
+      if (res.ok && data.agreement) {
         setAgreements((prev) =>
           prev.map((a) =>
             a.id === agreementId ? data.agreement : a.status === 'active' ? { ...a, status: 'superseded' } : a,
           ),
         )
+        if (data.acceptance) {
+          setAcceptances((prev) => [
+            data.acceptance,
+            ...prev.map((acc) =>
+              acc.status === 'active' ? { ...acc, status: 'superseded' as const } : acc,
+            ),
+          ])
+        }
+        setAgreedChecked(false)
         await syncNowToFirestore().catch(() => {})
-        setMsg('Commission agreement accepted and activated!')
+        setMsg('Platform Payment Agreement accepted and activated. Course publication and live classes are now unlocked.')
         router.refresh()
       } else {
-        setMsg(data.error || 'Could not accept agreement.')
+        setErr(data.error || 'Could not accept agreement.')
       }
+    } catch {
+      setErr('Network error while recording agreement acceptance.')
     } finally {
       setBusyId(null)
     }
   }
 
+  if (!latestAgreement) {
+    return (
+      <div className="rounded-xl border border-warning/40 bg-warning/10 p-5 text-sm">
+        <p className="font-semibold">Platform Payment Agreement</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          No commission agreement has been issued to your account yet. Contact an administrator via Messages to issue your revenue-sharing terms before publishing courses or starting live classes.
+        </p>
+      </div>
+    )
+  }
+
+  const displayAgreement = pendingAgreement || activeAgreement || latestAgreement
+  const payoutFrequencyLabel = schedule === 'biweekly' ? 'Bi-weekly' : 'Weekly (Every Friday)'
+
   return (
-    <div className="flex flex-col gap-4">
-      {msg && <p className="text-sm font-medium text-brand-royal">{msg}</p>}
-      {agreements.map((ag) => (
-        <div key={ag.id} className="flex flex-col justify-between gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
-          <div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Handshake className="size-4 text-brand-royal" />
-              <span>Version {ag.version}</span>
-              <span>·</span>
-              <span className="capitalize font-semibold text-foreground">{ag.status.replace('_', ' ')}</span>
-              <span>·</span>
-              <span>Effective {ag.effectiveFrom}</span>
-            </div>
-            <p className="mt-1 font-semibold tabular-nums">
-              Tutor Share: {ag.tutorPercent}% · Platform Commission: {ag.platformPercent}%
-            </p>
-            <p className="text-xs text-muted-foreground">Scope: {ag.applicableServices}</p>
+    <div className="flex flex-col gap-4 rounded-xl border bg-card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <Handshake className="size-4 text-brand-royal" />
+            <span className="font-semibold text-foreground">
+              {displayAgreement.title || 'Nexus E-Learning Tutor Revenue-Sharing & Payout Agreement'}
+            </span>
+            <span>·</span>
+            <span>Version {displayAgreement.version}</span>
+            <span>·</span>
+            <span>Effective {displayAgreement.effectiveFrom}</span>
           </div>
-          {ag.status === 'pending_acceptance' && (
-            <Button type="button" disabled={busyId === ag.id} onClick={() => acceptAgreement(ag.id)}>
-              {busyId === ag.id ? 'Activating...' : 'Accept Agreement Terms'}
-            </Button>
-          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {activeAgreement && !pendingAgreement ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="size-3.5" />
+                Accepted & Active
+                {(activeAcceptance?.acceptedAt || activeAgreement.acceptedAt) &&
+                  ` · ${formatDateTime(activeAcceptance?.acceptedAt || activeAgreement.acceptedAt!)}`}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-md bg-warning/15 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                <AlertCircle className="size-3.5" />
+                Action Required — Course publication & Live Class Start locked until accepted
+              </span>
+            )}
+          </div>
         </div>
-      ))}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setShowFullAgreement((v) => !v)}
+        >
+          <FileText className="size-4" />
+          {showFullAgreement ? 'Hide Agreement' : 'View Agreement'}
+        </Button>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-lg border bg-muted/20 p-3">
+          <p className="text-[11px] uppercase text-muted-foreground">Tutor Revenue Share</p>
+          <p className="mt-1 text-lg font-bold text-brand-royal tabular-nums">{displayAgreement.tutorPercent}%</p>
+        </div>
+        <div className="rounded-lg border bg-muted/20 p-3">
+          <p className="text-[11px] uppercase text-muted-foreground">Platform Commission</p>
+          <p className="mt-1 text-lg font-bold tabular-nums">{displayAgreement.platformPercent}%</p>
+        </div>
+        <div className="rounded-lg border bg-muted/20 p-3">
+          <p className="text-[11px] uppercase text-muted-foreground">Payout Frequency</p>
+          <p className="mt-1 text-sm font-semibold">{payoutFrequencyLabel}</p>
+          <p className="text-[11px] text-muted-foreground tabular-nums">Min threshold: {formatKes(minPayout)}</p>
+        </div>
+        <div className="rounded-lg border bg-muted/20 p-3">
+          <p className="text-[11px] uppercase text-muted-foreground">Covered Scope</p>
+          <p className="mt-1 text-xs font-medium">{displayAgreement.applicableServices}</p>
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-muted/15 p-3 text-xs text-muted-foreground">
+        <p>
+          <strong className="text-foreground">Payment Calculation Method:</strong> Gross Student Payment minus Payment Gateway Processing Fee equals Net Distributable Revenue. Net Revenue is split {displayAgreement.tutorPercent}% to Tutor and {displayAgreement.platformPercent}% to Nexus E-Learning.
+        </p>
+        <p className="mt-1">
+          <strong className="text-foreground">Deductions & Refund Conditions:</strong> Gateway processing charges are deducted before revenue sharing. Approved student refunds or chargebacks reverse both tutor and platform credits for the affected enrollment prior to settlement.
+        </p>
+      </div>
+
+      {showFullAgreement && (
+        <div className="rounded-lg border bg-background p-4 text-xs leading-relaxed text-muted-foreground">
+          <p className="font-semibold text-foreground">
+            Full Platform Payment & Revenue-Sharing Agreement (v{displayAgreement.version})
+          </p>
+          <ol className="mt-2 list-decimal space-y-1.5 pl-4">
+            <li>
+              <strong>Central Payment Collection:</strong> All student course subscriptions and live tutorial fees are collected centrally through authorized Nexus E-Learning payment channels. Off-platform payment solicitation is prohibited.
+            </li>
+            <li>
+              <strong>Revenue Split:</strong> Under Version {displayAgreement.version} (effective {displayAgreement.effectiveFrom}), applicable to {displayAgreement.applicableServices}, net collected revenue after gateway transaction fees is allocated {displayAgreement.tutorPercent}% to the Tutor and {displayAgreement.platformPercent}% as Platform Commission.
+            </li>
+            <li>
+              <strong>Payout Schedule & Threshold:</strong> Settled balances meeting the {formatKes(minPayout)} minimum threshold are disbursed on a {payoutFrequencyLabel.toLowerCase()} schedule.
+            </li>
+            <li>
+              <strong>Refunds & Deductions:</strong> When a verified refund, dispute, or gateway reversal occurs, the corresponding tutor credit is deducted or reversed before payout batching.
+            </li>
+            <li>
+              <strong>Agreement Versioning:</strong> Administrators may issue updated commercial terms as a new version. Continued paid course publication and live class hosting require explicit acceptance of the latest issued version.
+            </li>
+          </ol>
+        </div>
+      )}
+
+      {pendingAgreement && (
+        <div className="flex flex-col gap-3 rounded-lg border border-brand-royal/30 bg-brand-royal/5 p-4">
+          <label className="flex items-start gap-2.5 text-xs">
+            <input
+              type="checkbox"
+              checked={agreedChecked}
+              onChange={(e) => setAgreedChecked(e.target.checked)}
+              className="mt-0.5 size-4 accent-[var(--brand-royal)]"
+            />
+            <span>
+              I confirm that I have read, understood, and agree to the <strong>Platform Payment Agreement v{pendingAgreement.version}</strong> ({pendingAgreement.tutorPercent}% tutor revenue share / {pendingAgreement.platformPercent}% platform commission, payout frequency, gateway deductions, and refund reversal rules).
+            </span>
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              disabled={!agreedChecked || busyId === pendingAgreement.id}
+              onClick={() => acceptAgreement(pendingAgreement.id)}
+            >
+              {busyId === pendingAgreement.id ? 'Recording Acceptance...' : 'Accept Payment Terms'}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {err && <p role="alert" className="text-xs font-medium text-destructive">{err}</p>}
+      {msg && <p role="status" className="text-xs font-medium text-brand-royal">{msg}</p>}
+
+      {sortedAgreements.length > 1 && (
+        <div className="border-t pt-3">
+          <p className="text-xs font-medium text-muted-foreground">Version History</p>
+          <div className="mt-2 flex flex-col gap-1.5 text-xs">
+            {sortedAgreements.map((ag) => (
+              <div key={ag.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/30 px-3 py-1.5">
+                <span>
+                  v{ag.version} · {ag.tutorPercent}% tutor / {ag.platformPercent}% platform · Effective {ag.effectiveFrom}
+                </span>
+                <span className="capitalize font-medium">
+                  {ag.status.replace('_', ' ')}{ag.acceptedAt ? ` (${formatDateShort(ag.acceptedAt)})` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
+  )
+}
+
+export function TutorEarningsClient({
+  agreements,
+  acceptances = [],
+  payoutSchedule = 'weekly',
+  minPayoutKes = 500,
+}: {
+  agreements: CommissionAgreement[]
+  acceptances?: PaymentAgreementAcceptance[]
+  payoutSchedule?: 'weekly' | 'biweekly'
+  minPayoutKes?: number
+}) {
+  return (
+    <TutorPaymentAgreementPanel
+      agreements={agreements}
+      acceptances={acceptances}
+      payoutSchedule={payoutSchedule}
+      minPayoutKes={minPayoutKes}
+    />
   )
 }
 
@@ -2811,7 +3136,7 @@ export function TutorMessagesClient({
   courseTitlesById: Record<string, string>
   applicantOnlySupport?: boolean
 }) {
-  const { scheduleSyncToFirestore } = useFirebase()
+  const { scheduleSyncToFirestore, syncNowToFirestore } = useFirebase()
   const [questions, setQuestions] = useState(initialQuestions)
   const [convs, setConvs] = useState(initialConvs)
   const [qReplies, setQReplies] = useState<Record<string, string>>({})
@@ -2819,6 +3144,45 @@ export function TutorMessagesClient({
   const [chatReplies, setChatReplies] = useState<Record<string, string>>({})
   const [adminSubject, setAdminSubject] = useState('')
   const [adminBody, setAdminBody] = useState('')
+  const [startingThread, setStartingThread] = useState(false)
+  const [sendingConvId, setSendingConvId] = useState<string | null>(null)
+  const [msgErr, setMsgErr] = useState('')
+  const [failedReplyConvId, setFailedReplyConvId] = useState<string | null>(null)
+  const [failedStart, setFailedStart] = useState(false)
+
+  useEffect(() => {
+    setConvs(initialConvs)
+  }, [initialConvs])
+
+  useEffect(() => {
+    let active = true
+    async function refreshMessages() {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+        const headers: Record<string, string> = {}
+        if (idToken) headers.Authorization = `Bearer ${idToken}`
+        const res = await fetch('/api/messages', { headers, cache: 'no-store' })
+        if (!res.ok || !active) return
+        const data = (await res.json()) as { conversations?: Conversation[] }
+        if (active && Array.isArray(data.conversations)) {
+          setConvs(data.conversations)
+        }
+      } catch {
+        // Keep initial SSR conversations if offline
+      }
+    }
+    void refreshMessages()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function getAuthHeaders() {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (idToken) headers.Authorization = `Bearer ${idToken}`
+    return headers
+  }
 
   async function replyQuestion(questionId: string) {
     const body = (qReplies[questionId] || '').trim()
@@ -2826,7 +3190,7 @@ export function TutorMessagesClient({
     const isPrivate = Boolean(qPrivate[questionId])
     const res = await fetch('/api/student/questions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ action: 'reply', questionId, body, isPrivate, shareWithClass: !isPrivate }),
     })
     const data = await res.json()
@@ -2837,41 +3201,89 @@ export function TutorMessagesClient({
     }
   }
 
+  async function markConversationRead(conversationId: string) {
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ action: 'mark_read', conversationId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.conversation) {
+        setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
+        scheduleSyncToFirestore()
+      }
+    } catch {
+      // ignore non-critical read marker failure
+    }
+  }
+
   async function sendConvMessage(conversationId: string) {
     const body = (chatReplies[conversationId] || '').trim()
-    if (!body) return
-    const res = await fetch('/api/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'send', conversationId, body }),
-    })
-    const data = await res.json()
-    if (res.ok) {
-      setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
-      setChatReplies((prev) => ({ ...prev, [conversationId]: '' }))
-      scheduleSyncToFirestore()
+    if (!body || sendingConvId) return
+    setMsgErr('')
+    setFailedReplyConvId(null)
+    setSendingConvId(conversationId)
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ action: 'send', conversationId, body }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.conversation) {
+        setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
+        setChatReplies((prev) => ({ ...prev, [conversationId]: '' }))
+        await syncNowToFirestore().catch(() => {})
+      } else {
+        setMsgErr(data.error || 'Failed to save your message. Please retry.')
+        setFailedReplyConvId(conversationId)
+      }
+    } catch {
+      setMsgErr('Network error saving your message. Your draft is preserved—please retry.')
+      setFailedReplyConvId(conversationId)
+    } finally {
+      setSendingConvId(null)
+    }
+  }
+
+  async function submitNewAdminThread() {
+    if (startingThread || !adminSubject.trim() || !adminBody.trim()) return
+    setMsgErr('')
+    setFailedStart(false)
+    setStartingThread(true)
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({
+          action: 'start',
+          kind: 'tutor_admin',
+          subject: adminSubject,
+          body: adminBody,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.conversation) {
+        setConvs((prev) => [data.conversation, ...prev])
+        setAdminSubject('')
+        setAdminBody('')
+        await syncNowToFirestore().catch(() => {})
+      } else {
+        setMsgErr(data.error || 'Could not send message to Admin Support. Your draft is saved.')
+        setFailedStart(true)
+      }
+    } catch {
+      setMsgErr('Network error contacting Admin Support. Your draft is preserved—please retry.')
+      setFailedStart(true)
+    } finally {
+      setStartingThread(false)
     }
   }
 
   async function startAdminThread(e: React.FormEvent) {
     e.preventDefault()
-    const res = await fetch('/api/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'start',
-        kind: 'tutor_admin',
-        subject: adminSubject,
-        body: adminBody,
-      }),
-    })
-    const data = await res.json()
-    if (res.ok) {
-      setConvs((prev) => [data.conversation, ...prev])
-      setAdminSubject('')
-      setAdminBody('')
-      scheduleSyncToFirestore()
-    }
+    await submitNewAdminThread()
   }
 
   return (
@@ -2923,34 +3335,101 @@ export function TutorMessagesClient({
           Tutor – Admin Support Channel
         </h2>
         <form onSubmit={startAdminThread} className="flex flex-col gap-2 rounded-xl border bg-card p-4">
-          <input required value={adminSubject} onChange={(e) => setAdminSubject(e.target.value)} placeholder="Subject for Admin team" className="h-9 rounded-lg border border-input bg-background px-3 text-sm" />
-          <textarea required rows={2} value={adminBody} onChange={(e) => setAdminBody(e.target.value)} placeholder="Message Nexus E-Learning administration..." className="rounded-lg border border-input bg-background p-2.5 text-sm" />
-          <Button type="submit" size="sm">Message Admin Support</Button>
+          <input
+            required
+            value={adminSubject}
+            onChange={(e) => setAdminSubject(e.target.value)}
+            placeholder="Subject for Admin team"
+            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+          />
+          <textarea
+            required
+            rows={2}
+            value={adminBody}
+            onChange={(e) => setAdminBody(e.target.value)}
+            placeholder="Message Nexus E-Learning administration..."
+            className="rounded-lg border border-input bg-background p-2.5 text-sm"
+          />
+          {msgErr && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+              <span>{msgErr}</span>
+              {failedStart && (
+                <Button type="button" size="sm" variant="outline" onClick={submitNewAdminThread}>
+                  Retry
+                </Button>
+              )}
+            </div>
+          )}
+          <Button type="submit" size="sm" disabled={startingThread}>
+            {startingThread ? 'Saving Message...' : 'Message Admin Support'}
+          </Button>
         </form>
 
-        {convs.map((c) => (
-          <div key={c.id} className="rounded-xl border bg-card p-4">
-            <p className="font-semibold">{c.subject}</p>
-            <div className="mt-2 flex flex-col gap-2">
-              {c.messages.map((m) => (
-                <div key={m.id} className="rounded bg-muted/40 p-2.5 text-xs">
-                  <span className="font-semibold">{m.senderName}</span> ({m.senderRole}): {m.body}
+        {convs.map((c) => {
+          const unreadAdminMsgs = c.messages.filter(
+            (m) => m.senderRole === 'admin' && m.isRead !== true,
+          ).length
+          return (
+            <div key={c.id} className="rounded-xl border bg-card p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold">{c.subject}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {c.kind === 'tutor_admin' ? 'Tutor–Admin Channel' : c.kind.replace('_', ' ')} ·{' '}
+                    {c.status || 'open'}
+                  </p>
                 </div>
-              ))}
+                {unreadAdminMsgs > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => markConversationRead(c.id)}
+                  >
+                    {unreadAdminMsgs} Unread · Mark Read
+                  </Button>
+                )}
+              </div>
+              <div className="mt-2 flex flex-col gap-2">
+                {c.messages.map((m) => (
+                  <div key={m.id} className="rounded bg-muted/40 p-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                      <span>
+                        <span className="font-semibold text-foreground">{m.senderName}</span> ({m.senderRole})
+                      </span>
+                      <span>{formatDateTime(m.createdAt)}</span>
+                    </div>
+                    <p className="mt-1 text-sm text-foreground">{m.body}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={chatReplies[c.id] || ''}
+                  onChange={(e) => setChatReplies((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                  placeholder="Write reply..."
+                  className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={sendingConvId === c.id}
+                  onClick={() => sendConvMessage(c.id)}
+                >
+                  <Send className="size-4" />
+                </Button>
+              </div>
+              {failedReplyConvId === c.id && (
+                <div className="mt-2 flex items-center justify-between text-xs text-destructive">
+                  <span>Failed to send reply.</span>
+                  <Button type="button" size="sm" variant="outline" onClick={() => sendConvMessage(c.id)}>
+                    Retry Send
+                  </Button>
+                </div>
+              )}
             </div>
-            <div className="mt-2 flex gap-2">
-              <input
-                value={chatReplies[c.id] || ''}
-                onChange={(e) => setChatReplies((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                placeholder="Write reply..."
-                className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
-              />
-              <Button type="button" size="sm" onClick={() => sendConvMessage(c.id)}>
-                <Send className="size-4" />
-              </Button>
-            </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )

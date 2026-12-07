@@ -237,7 +237,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'tutorId', 'tutorName', 'version', 'platformPercent', 'tutorPercent',
-          'applicableServices', 'status', 'effectiveFrom', 'createdAt', 'updatedAt'
+          'applicableServices', 'status', 'effectiveFrom', 'acceptedAt', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.tutorId) &&
@@ -249,6 +249,29 @@ service cloud.firestore {
         isValidString(data.applicableServices, 1, 300) &&
         data.status in ['draft', 'pending_acceptance', 'active', 'superseded', 'terminated'] &&
         isValidString(data.effectiveFrom, 4, 64) &&
+        (!('acceptedAt' in data) || isValidString(data.acceptedAt, 4, 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentAgreementAcceptance(data) {
+      return data.keys().hasAll([
+          'id', 'tutorUid', 'agreementId', 'agreementVersion', 'commissionPercentage',
+          'tutorSharePercentage', 'acceptedAt', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tutorUid', 'agreementId', 'agreementVersion', 'commissionPercentage',
+          'tutorSharePercentage', 'acceptedAt', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.tutorUid) &&
+        isValidId(data.agreementId) &&
+        data.agreementVersion is number && data.agreementVersion >= 1 &&
+        data.commissionPercentage is number && data.commissionPercentage >= 0 && data.commissionPercentage <= 100 &&
+        data.tutorSharePercentage is number && data.tutorSharePercentage >= 0 && data.tutorSharePercentage <= 100 &&
+        (data.commissionPercentage + data.tutorSharePercentage) == 100 &&
+        isValidString(data.acceptedAt, 4, 64) &&
+        data.status in ['active', 'superseded', 'revoked'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -344,8 +367,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'courseId', 'tutorId', 'title', 'description', 'scheduledStart',
           'scheduledEnd', 'durationMinutes', 'status', 'roomName', 'roomUrl', 'provider',
-          'authorizedStudentIds', 'recordingPath', 'attendees', 'completedAt', 'cancelledAt',
-          'createdAt', 'updatedAt'
+          'authorizedStudentIds', 'recordingPath', 'attendees', 'startedAt', 'startedBy',
+          'completedAt', 'cancelledAt', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.courseId) &&
@@ -361,6 +384,8 @@ service cloud.firestore {
         (!('provider' in data) || data.provider == 'daily') &&
         (!('authorizedStudentIds' in data) || isValidStringList(data.authorizedStudentIds, 200)) &&
         (!('recordingPath' in data) || isValidString(data.recordingPath, 0, 300)) &&
+        (!('startedAt' in data) || isValidString(data.startedAt, 4, 64)) &&
+        (!('startedBy' in data) || isValidId(data.startedBy)) &&
         (!('completedAt' in data) || isValidString(data.completedAt, 0, 64)) &&
         (!('cancelledAt' in data) || isValidString(data.cancelledAt, 0, 64)) &&
         data.attendees is list && data.attendees.size() <= 200 &&
@@ -446,11 +471,20 @@ service cloud.firestore {
 
     function isValidConversation(data) {
       return data.keys().hasAll(['id', 'kind', 'subject', 'creatorId', 'participantIds', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'kind', 'subject', 'creatorId', 'participantIds', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'kind', 'subject', 'creatorId', 'tutorUid', 'adminGroup',
+          'status', 'lastMessageAt', 'lastMessagePreview', 'participantIds',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.id) &&
         data.kind in ['tutor_admin', 'student_tutor', 'support'] &&
         isValidString(data.subject, 1, 200) &&
         isValidId(data.creatorId) &&
+        (!('tutorUid' in data) || isValidId(data.tutorUid)) &&
+        (!('adminGroup' in data) || data.adminGroup is bool) &&
+        (!('status' in data) || data.status in ['open', 'resolved', 'archived']) &&
+        (!('lastMessageAt' in data) || isValidString(data.lastMessageAt, 4, 64)) &&
+        (!('lastMessagePreview' in data) || isValidString(data.lastMessagePreview, 0, 300)) &&
         data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 10 &&
         data.participantIds[0] is string &&
         data.createdAt is timestamp &&
@@ -467,7 +501,7 @@ service cloud.firestore {
 
     function isValidConversationMessage(data) {
       return data.keys().hasAll(['id', 'senderId', 'senderName', 'senderRole', 'participantIds', 'body', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'senderId', 'senderName', 'senderRole', 'participantIds', 'body', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'senderId', 'senderName', 'senderRole', 'participantIds', 'body', 'isRead', 'readAt', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.senderId) &&
         isValidString(data.senderName, 1, 120) &&
@@ -475,6 +509,8 @@ service cloud.firestore {
         data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 10 &&
         data.participantIds[0] is string &&
         isValidString(data.body, 1, 4000) &&
+        (!('isRead' in data) || data.isRead is bool) &&
+        (!('readAt' in data) || isValidString(data.readAt, 4, 64)) &&
         data.createdAt is timestamp;
     }
 
@@ -790,9 +826,38 @@ service cloud.firestore {
           (existing().tutorId == request.auth.uid &&
            existing().status == 'pending_acceptance' &&
            incoming().status == 'active' &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAt', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(agreementId);
+    }
+
+    match /paymentAgreementAcceptances/{acceptanceId} {
+      allow get: if isVerifiedUser() && isValidId(acceptanceId) && (existing().tutorUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.tutorUid == request.auth.uid || isAdminEmail());
+      allow create: if isVerifiedUser() && isValidId(acceptanceId) && isValidPaymentAgreementAcceptance(incoming()) &&
+        incoming().id == acceptanceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (incoming().tutorUid == request.auth.uid &&
+           incoming().status == 'active' &&
+           exists(/databases/$(database)/documents/commissionAgreements/$(incoming().agreementId)) &&
+           get(/databases/$(database)/documents/commissionAgreements/$(incoming().agreementId)).data.tutorId == request.auth.uid &&
+           get(/databases/$(database)/documents/commissionAgreements/$(incoming().agreementId)).data.version == incoming().agreementVersion &&
+           get(/databases/$(database)/documents/commissionAgreements/$(incoming().agreementId)).data.platformPercent == incoming().commissionPercentage &&
+           get(/databases/$(database)/documents/commissionAgreements/$(incoming().agreementId)).data.tutorPercent == incoming().tutorSharePercentage)
+        );
+      allow update: if isAdmin() && isValidId(acceptanceId) && isValidPaymentAgreementAcceptance(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().tutorUid == existing().tutorUid &&
+        incoming().agreementId == existing().agreementId &&
+        incoming().agreementVersion == existing().agreementVersion &&
+        incoming().commissionPercentage == existing().commissionPercentage &&
+        incoming().tutorSharePercentage == existing().tutorSharePercentage &&
+        incoming().acceptedAt == existing().acceptedAt &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(acceptanceId);
     }
 
     match /payments/{paymentId} {
@@ -867,7 +932,7 @@ service cloud.firestore {
            incoming().diff(existing()).affectedKeys().hasOnly([
              'title', 'description', 'scheduledStart', 'scheduledEnd', 'durationMinutes',
              'status', 'authorizedStudentIds', 'recordingPath', 'attendees',
-             'completedAt', 'cancelledAt', 'updatedAt'
+             'startedAt', 'startedBy', 'completedAt', 'cancelledAt', 'updatedAt'
            ]))
         );
       allow delete: if isAdmin() && isValidId(classId);
@@ -942,8 +1007,9 @@ service cloud.firestore {
 
     match /conversations/{conversationId} {
       allow get: if isVerifiedUser() && isValidId(conversationId) &&
-        (request.auth.uid in existing().participantIds || isAdmin());
-      allow list: if isVerifiedUser() && (request.auth.uid in resource.data.participantIds || isAdminEmail());
+        (request.auth.uid in existing().participantIds || existing().tutorUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (request.auth.uid in resource.data.participantIds || resource.data.tutorUid == request.auth.uid || isAdminEmail());
       allow create: if isVerifiedUser() && isValidId(conversationId) && isValidConversation(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time && (
           isAdmin() ||
@@ -951,13 +1017,16 @@ service cloud.firestore {
         );
       allow update: if isVerifiedUser() && isValidId(conversationId) && isValidConversation(incoming()) &&
         incoming().id == existing().id &&
+        incoming().kind == existing().kind &&
         incoming().creatorId == existing().creatorId &&
         incoming().createdAt == existing().createdAt &&
+        incoming().participantIds == existing().participantIds &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          (request.auth.uid in existing().participantIds &&
-           incoming().participantIds == existing().participantIds &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']))
+          ((request.auth.uid in existing().participantIds || existing().tutorUid == request.auth.uid) &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'lastMessageAt', 'lastMessagePreview', 'status', 'updatedAt'
+           ]))
         );
       allow delete: if isAdmin() && isValidId(conversationId);
 
@@ -971,7 +1040,8 @@ service cloud.firestore {
           incoming().uid == memberId &&
           incoming().joinedAt == request.time && (
             isAdmin() ||
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.creatorId == request.auth.uid
+            (incoming().role != 'admin' &&
+             get(/databases/$(database)/documents/conversations/$(conversationId)).data.creatorId == request.auth.uid)
           );
         allow update, delete: if isAdmin() && isValidId(conversationId) && isValidId(memberId);
       }
@@ -979,6 +1049,7 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow get: if isVerifiedUser() && isValidId(conversationId) && isValidId(messageId) && (
           exists(/databases/$(database)/documents/conversations/$(conversationId)/members/$(request.auth.uid)) ||
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds ||
           isAdmin()
         );
         allow list: if isVerifiedUser() && (request.auth.uid in resource.data.participantIds || isAdminEmail());
@@ -988,9 +1059,22 @@ service cloud.firestore {
           get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds == incoming().participantIds && (
             isAdmin() ||
             (incoming().senderId == request.auth.uid &&
-             exists(/databases/$(database)/documents/conversations/$(conversationId)/members/$(request.auth.uid)))
+             incoming().senderRole != 'admin' &&
+             (exists(/databases/$(database)/documents/conversations/$(conversationId)/members/$(request.auth.uid)) ||
+              request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds))
           );
-        allow update, delete: if isAdmin() && isValidId(conversationId) && isValidId(messageId);
+        allow update: if isVerifiedUser() && isValidId(conversationId) && isValidId(messageId) &&
+          isValidConversationMessage(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().senderId == existing().senderId &&
+          incoming().senderName == existing().senderName &&
+          incoming().senderRole == existing().senderRole &&
+          incoming().participantIds == existing().participantIds &&
+          incoming().body == existing().body &&
+          incoming().createdAt == existing().createdAt &&
+          (isAdmin() || (request.auth.uid in existing().participantIds && existing().senderId != request.auth.uid)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt']);
+        allow delete: if isAdmin() && isValidId(conversationId) && isValidId(messageId);
       }
     }
 

@@ -212,6 +212,7 @@ export interface CommissionAgreement {
   id: string
   tutorId: string
   tutorName: string
+  title?: string
   version: number
   platformPercent: number
   tutorPercent: number
@@ -221,6 +222,19 @@ export interface CommissionAgreement {
   approvedBy?: string
   acceptedAt?: string
   createdAt: string
+}
+
+export interface PaymentAgreementAcceptance {
+  id: string
+  tutorUid: string
+  agreementId: string
+  agreementVersion: number
+  commissionPercentage: number
+  tutorSharePercentage: number
+  acceptedAt: string
+  status: 'active' | 'superseded' | 'revoked'
+  createdAt?: string
+  updatedAt?: string
 }
 
 export interface PaymentTransaction {
@@ -344,6 +358,8 @@ export interface LiveClass {
     joinedAt?: string
     durationMinutes: number
   }[]
+  startedAt?: string
+  startedBy?: string
   completedAt?: string
   cancelledAt?: string
   updatedAt?: string
@@ -524,6 +540,11 @@ export interface Conversation {
   id: string
   kind: 'tutor_admin' | 'student_tutor' | 'support'
   subject: string
+  tutorUid?: string
+  adminGroup?: boolean
+  status?: 'open' | 'resolved' | 'archived'
+  lastMessageAt?: string
+  lastMessagePreview?: string
   participantIds: string[]
   messages: {
     id: string
@@ -532,9 +553,12 @@ export interface Conversation {
     senderRole: AppRole
     body: string
     attachmentName?: string
+    isRead?: boolean
+    readAt?: string
     createdAt: string
   }[]
   createdAt: string
+  updatedAt?: string
 }
 
 export interface NotificationItem {

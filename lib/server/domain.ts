@@ -25,12 +25,14 @@ import type {
   AssessmentAttempt,
   Certificate,
   CommissionAgreement,
+  Conversation,
   Course,
   CourseQuestion,
   CourseResource,
   EducationLevel,
   Enrollment,
   LiveClass,
+  PaymentAgreementAcceptance,
   PaymentTransaction,
   PayoutBatch,
   Question,
@@ -1188,6 +1190,69 @@ export function createCommissionAgreement(params: {
   return agreement
 }
 
+export function getTutorPaymentAgreementState(
+  tutorUserOrId: User | string,
+  store = getStore(),
+): {
+  agreements: CommissionAgreement[]
+  acceptances: PaymentAgreementAcceptance[]
+  latestAgreement?: CommissionAgreement
+  pendingAgreement?: CommissionAgreement
+  activeAgreement?: CommissionAgreement
+  latestAcceptance?: PaymentAgreementAcceptance
+  hasAcceptedLatest: boolean
+} {
+  let idSet: Set<string>
+  if (typeof tutorUserOrId === 'string') {
+    const matchedUser = store.users.find(
+      (u) => u.id === tutorUserOrId || u.firebaseUid === tutorUserOrId,
+    )
+    idSet = new Set([
+      tutorUserOrId,
+      ...(matchedUser ? [matchedUser.id, ...(matchedUser.firebaseUid ? [matchedUser.firebaseUid] : [])] : []),
+    ])
+  } else {
+    idSet = getUserIdsSet(tutorUserOrId)
+  }
+
+  const agreements = store.commissionAgreements
+    .filter((a) => idSet.has(a.tutorId))
+    .sort((a, b) => {
+      if (b.version !== a.version) return b.version - a.version
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    })
+
+  const latestAgreement = agreements[0]
+  const pendingAgreement = agreements.find((a) => a.status === 'pending_acceptance')
+  const activeAgreement =
+    latestAgreement && latestAgreement.status === 'active' && !pendingAgreement
+      ? latestAgreement
+      : undefined
+  const hasAcceptedLatest = Boolean(activeAgreement)
+  const acceptances = store.paymentAgreementAcceptances
+    .filter((acc) => idSet.has(acc.tutorUid))
+    .sort((a, b) => {
+      if (b.agreementVersion !== a.agreementVersion) return b.agreementVersion - a.agreementVersion
+      return new Date(b.acceptedAt).getTime() - new Date(a.acceptedAt).getTime()
+    })
+  const latestAcceptance = activeAgreement
+    ? acceptances.find((acc) => acc.agreementId === activeAgreement.id && acc.status === 'active') ||
+      acceptances.find(
+        (acc) => acc.agreementVersion === activeAgreement.version && acc.status === 'active',
+      )
+    : undefined
+
+  return {
+    agreements,
+    acceptances,
+    latestAgreement,
+    pendingAgreement,
+    activeAgreement,
+    latestAcceptance,
+    hasAcceptedLatest,
+  }
+}
+
 export function acceptCommissionAgreement(agreementId: string, tutorUser: User): CommissionAgreement {
   const store = getStore()
   const agreement = store.commissionAgreements.find((a) => a.id === agreementId)
@@ -1197,14 +1262,37 @@ export function acceptCommissionAgreement(agreementId: string, tutorUser: User):
     throw new Error('Agreement is not awaiting acceptance.')
   }
 
-  // Supersede previous active agreement for this tutor
+  const nowIso = new Date().toISOString()
+
+  // Supersede previous active agreements & acceptance records for this tutor
   for (const existing of store.commissionAgreements) {
     if (matchesUserId(existing.tutorId, tutorUser) && existing.status === 'active') {
       existing.status = 'superseded'
     }
   }
+  for (const existingAcc of store.paymentAgreementAcceptances) {
+    if (matchesUserId(existingAcc.tutorUid, tutorUser) && existingAcc.status === 'active') {
+      existingAcc.status = 'superseded'
+      existingAcc.updatedAt = nowIso
+    }
+  }
+
   agreement.status = 'active'
-  agreement.acceptedAt = new Date().toISOString()
+  agreement.acceptedAt = nowIso
+
+  const acceptance: PaymentAgreementAcceptance = {
+    id: uuid('acc'),
+    tutorUid: agreement.tutorId,
+    agreementId: agreement.id,
+    agreementVersion: agreement.version,
+    commissionPercentage: agreement.platformPercent,
+    tutorSharePercentage: agreement.tutorPercent,
+    acceptedAt: nowIso,
+    status: 'active',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }
+  store.paymentAgreementAcceptances.unshift(acceptance)
 
   addAuditLog({
     actorId: tutorUser.id,
@@ -1212,7 +1300,12 @@ export function acceptCommissionAgreement(agreementId: string, tutorUser: User):
     action: 'ACCEPT_COMMISSION_AGREEMENT',
     entityType: 'commission_agreement',
     entityId: agreement.id,
-    details: { version: agreement.version, tutorPercent: agreement.tutorPercent },
+    details: {
+      acceptanceId: acceptance.id,
+      version: agreement.version,
+      tutorPercent: agreement.tutorPercent,
+      platformPercent: agreement.platformPercent,
+    },
   })
   persistStore()
   return agreement
@@ -1242,12 +1335,12 @@ export function createCourse(
   if (!tutor || !tutor.verified || tutor.suspended || tutorUser.isSuspended) {
     throw new Error('Only verified, active tutors can create courses.')
   }
-  const activeAgreement = store.commissionAgreements.find(
-    (a) => matchesUserId(a.tutorId, tutorUser) && a.status === 'active',
-  )
-  if (input.submitForReview && !activeAgreement) {
+  const agreementState = getTutorPaymentAgreementState(tutorUser, store)
+  if (input.submitForReview && !agreementState.hasAcceptedLatest) {
     throw new Error(
-      'You must accept an active revenue-sharing commission agreement before submitting a paid course for publication.',
+      agreementState.pendingAgreement
+        ? `Please accept the latest payment agreement and commission agreement (v${agreementState.pendingAgreement.version}) before submitting a course for publication.`
+        : 'You must accept an active revenue-sharing commission agreement before submitting a paid course for publication.',
     )
   }
 
@@ -1312,12 +1405,13 @@ export function submitDraftCourseForReview(courseId: string, tutorUser: User): C
   if (!tutor || !tutor.verified || tutor.suspended) {
     throw new Error('Your tutor profile must be verified and active before submitting courses.')
   }
-  const activeAgreement = store.commissionAgreements.find(
-    (a) => (a.tutorId === course.tutorId || matchesUserId(a.tutorId, tutorUser)) && a.status === 'active',
-  )
-  if (!activeAgreement) {
+  const agreementState = getTutorPaymentAgreementState(tutorUser, store)
+  const courseAgreementState = getTutorPaymentAgreementState(course.tutorId, store)
+  if (!agreementState.hasAcceptedLatest && !courseAgreementState.hasAcceptedLatest) {
     throw new Error(
-      'You must accept an active revenue-sharing commission agreement on Earnings & Agreement before submitting a course for publication.',
+      agreementState.pendingAgreement || courseAgreementState.pendingAgreement
+        ? 'You must accept the latest Platform Payment Agreement version on your Tutor Dashboard before submitting a course for publication.'
+        : 'You must accept an active revenue-sharing commission agreement on Earnings & Agreement before submitting a course for publication.',
     )
   }
   course.status = 'pending_review'
@@ -1347,11 +1441,13 @@ export function reviewCourseStatus(params: {
     if (!tutor || !tutor.verified || tutor.suspended) {
       throw new Error('Cannot publish course: tutor is not verified or is suspended.')
     }
-    const agreement = store.commissionAgreements.find(
-      (a) => a.tutorId === course.tutorId && a.status === 'active',
-    )
-    if (!agreement) {
-      throw new Error('Cannot publish paid course: tutor has not accepted an active commission agreement.')
+    const courseAgreementState = getTutorPaymentAgreementState(course.tutorId, store)
+    if (!courseAgreementState.hasAcceptedLatest) {
+      throw new Error(
+        courseAgreementState.pendingAgreement
+          ? `Cannot publish paid course: tutor has not accepted an active commission agreement (latest payment agreement v${courseAgreementState.pendingAgreement.version}).`
+          : 'Cannot publish paid course: tutor has not accepted an active commission agreement.',
+      )
     }
   }
 
@@ -1543,9 +1639,10 @@ export function verifyAndCompletePayment(params: {
     throw new Error('Student already has an active enrollment for this course.')
   }
 
-  const agreement = store.commissionAgreements.find(
-    (a) => a.tutorId === course.tutorId && a.status === 'active',
-  )
+  const tutorAgreements = store.commissionAgreements
+    .filter((a) => a.tutorId === course.tutorId && a.status === 'active')
+    .sort((a, b) => b.version - a.version)
+  const agreement = tutorAgreements[0]
   if (!agreement) {
     throw new Error('Tutor does not have an active accepted commission agreement.')
   }
@@ -2306,8 +2403,13 @@ export function validateLiveClassSchedule(
   }
 }
 
-export function canUserJoinLiveClass(user: User, cls: LiveClass, store = getStore()): { allowed: boolean; reason?: string; isOwner: boolean } {
-  const isOwner = matchesUserId(cls.tutorId, user) || isAdminUser(user)
+export function canUserJoinLiveClass(
+  user: User,
+  cls: LiveClass,
+  store = getStore(),
+): { allowed: boolean; reason?: string; isOwner: boolean } {
+  const isAdmin = isAdminUser(user)
+  const isOwner = matchesUserId(cls.tutorId, user) || isAdmin
   if (cls.status === 'cancelled') {
     return { allowed: false, reason: 'This live class has been cancelled.', isOwner }
   }
@@ -2315,9 +2417,37 @@ export function canUserJoinLiveClass(user: User, cls: LiveClass, store = getStor
     return { allowed: false, reason: 'This live class has already been completed.', isOwner }
   }
   if (isOwner) {
+    if (!isAdmin) {
+      if (!isVerifiedTutorAccount(user, store)) {
+        return {
+          allowed: false,
+          reason: 'Your tutor account must be approved and active before starting or hosting live classes.',
+          isOwner: true,
+        }
+      }
+      const course = store.courses.find((c) => c.id === cls.courseId)
+      if (!course || !matchesUserId(course.tutorId, user)) {
+        return {
+          allowed: false,
+          reason: 'Forbidden: you do not own the course assigned to this live class.',
+          isOwner: true,
+        }
+      }
+      const agreementState = getTutorPaymentAgreementState(user, store)
+      if (!agreementState.hasAcceptedLatest) {
+        return {
+          allowed: false,
+          reason: agreementState.pendingAgreement
+            ? `Please accept the latest Platform Payment Agreement (v${agreementState.pendingAgreement.version}) before starting a live class.`
+            : 'Please accept an active Platform Payment Agreement before starting a live class.',
+          isOwner: true,
+        }
+      }
+    }
     return { allowed: true, isOwner: true }
   }
-  const enrolled = hasActiveEnrollment(user.id, cls.courseId) ||
+  const enrolled =
+    hasActiveEnrollment(user.id, cls.courseId) ||
     (user.firebaseUid ? hasActiveEnrollment(user.firebaseUid, cls.courseId) : false)
   if (!enrolled) {
     return {
@@ -2603,6 +2733,83 @@ function mergeRecordsById<T extends { id: string }>(existing: T[], incoming: Par
     } else {
       existing.push(raw as T)
       byId.set(raw.id, existing.length - 1)
+    }
+  }
+}
+
+function mergeConversations(
+  existing: Conversation[],
+  incoming: Partial<Conversation>[] | undefined,
+): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return
+  const byId = new Map(existing.map((c, idx) => [c.id, idx]))
+  for (const raw of incoming) {
+    if (!raw.id || typeof raw.id !== 'string' || LEGACY_DEMO_ID_SET.has(raw.id)) continue
+    const incomingMsgs = Array.isArray(raw.messages) ? raw.messages : []
+    const idx = byId.get(raw.id)
+    if (idx === undefined) {
+      const sortedMsgs = [...incomingMsgs].sort(
+        (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+      )
+      const latestMsg = sortedMsgs[sortedMsgs.length - 1]
+      existing.push({
+        id: raw.id,
+        kind: raw.kind || 'tutor_admin',
+        subject: raw.subject || 'Conversation',
+        participantIds: Array.isArray(raw.participantIds) ? raw.participantIds : [],
+        tutorUid: raw.tutorUid,
+        adminGroup: raw.adminGroup,
+        status: raw.status || 'open',
+        lastMessageAt: raw.lastMessageAt || latestMsg?.createdAt || raw.createdAt,
+        lastMessagePreview: raw.lastMessagePreview || (latestMsg ? latestMsg.body.slice(0, 140) : undefined),
+        messages: sortedMsgs,
+        createdAt: raw.createdAt || latestMsg?.createdAt || new Date().toISOString(),
+        updatedAt: raw.updatedAt,
+      })
+      byId.set(raw.id, existing.length - 1)
+      continue
+    }
+
+    const cur = existing[idx]
+    const msgMap = new Map(cur.messages.map((m) => [m.id, m]))
+    for (const m of incomingMsgs) {
+      if (!m || !m.id) continue
+      const prevM = msgMap.get(m.id)
+      if (prevM) {
+        msgMap.set(m.id, {
+          ...prevM,
+          ...m,
+          isRead: Boolean(prevM.isRead || m.isRead),
+          readAt: m.readAt || prevM.readAt,
+        })
+      } else {
+        msgMap.set(m.id, m)
+      }
+    }
+    const mergedMessages = Array.from(msgMap.values()).sort(
+      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+    )
+    const latestMsg = mergedMessages[mergedMessages.length - 1]
+    const participantIds = Array.from(
+      new Set([
+        ...(Array.isArray(cur.participantIds) ? cur.participantIds : []),
+        ...(Array.isArray(raw.participantIds) ? raw.participantIds : []),
+      ]),
+    )
+    existing[idx] = {
+      ...cur,
+      ...raw,
+      participantIds,
+      tutorUid: raw.tutorUid || cur.tutorUid,
+      adminGroup: raw.adminGroup ?? cur.adminGroup,
+      status: raw.status || cur.status || 'open',
+      messages: mergedMessages,
+      lastMessageAt:
+        latestMsg?.createdAt || raw.lastMessageAt || cur.lastMessageAt || cur.createdAt,
+      lastMessagePreview:
+        (latestMsg ? latestMsg.body.slice(0, 140) : undefined) ||
+        raw.lastMessagePreview ||
+        cur.lastMessagePreview,
     }
   }
 }
@@ -3271,6 +3478,12 @@ export function hydrateStoreFromFirestore(params: {
         )
         mergeRecordsById(store.commissionAgreements, ags)
       }
+      if (Array.isArray(p.paymentAgreementAcceptances)) {
+        const accs = (p.paymentAgreementAcceptances as Partial<PaymentAgreementAcceptance>[]).filter(
+          (a) => isAdmin || (a.tutorUid && uidSetForSync.has(a.tutorUid)),
+        )
+        mergeRecordsById(store.paymentAgreementAcceptances, accs)
+      }
       if (Array.isArray(p.tutorEarnings)) {
         const earnings = (p.tutorEarnings as { id: string; tutorId?: string }[]).filter(
           (e) => isAdmin || (e.tutorId && uidSetForSync.has(e.tutorId)),
@@ -3313,10 +3526,13 @@ export function hydrateStoreFromFirestore(params: {
         mergeRecordsById(store.courseQuestions, qs)
       }
       if (Array.isArray(p.conversations)) {
-        mergeRecordsById(
+        mergeConversations(
           store.conversations,
-          (p.conversations as { id: string; participantIds?: string[] }[]).filter(
-            (c) => isAdmin || (Array.isArray(c.participantIds) && c.participantIds.some((pid) => uidSetForSync.has(pid))),
+          (p.conversations as Partial<Conversation>[]).filter(
+            (c) =>
+              isAdmin ||
+              (c.tutorUid && uidSetForSync.has(c.tutorUid)) ||
+              (Array.isArray(c.participantIds) && c.participantIds.some((pid) => uidSetForSync.has(pid))),
           ),
         )
       }
@@ -3372,6 +3588,9 @@ export function exportSyncPayloadForUser(user: User) {
     commissionAgreements: isAdmin
       ? store.commissionAgreements
       : store.commissionAgreements.filter((a) => userIds.has(a.tutorId)),
+    paymentAgreementAcceptances: isAdmin
+      ? store.paymentAgreementAcceptances
+      : store.paymentAgreementAcceptances.filter((a) => userIds.has(a.tutorUid)),
     payments: isAdmin
       ? store.paymentTransactions
       : store.paymentTransactions.filter((p) => userIds.has(p.studentId)),
@@ -3408,7 +3627,11 @@ export function exportSyncPayloadForUser(user: User) {
       : store.certificates.filter((c) => userIds.has(c.studentId) || userIds.has(c.tutorId)),
     conversations: isAdmin
       ? store.conversations
-      : store.conversations.filter((c) => c.participantIds.some((pid) => userIds.has(pid))),
+      : store.conversations.filter(
+          (c) =>
+            c.participantIds.some((pid) => userIds.has(pid)) ||
+            Boolean(c.tutorUid && userIds.has(c.tutorUid)),
+        ),
     courseQuestions: isAdmin
       ? store.courseQuestions
       : store.courseQuestions.filter((q) => {

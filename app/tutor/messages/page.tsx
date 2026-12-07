@@ -18,9 +18,17 @@ export default async function TutorMessagesPage() {
   for (const c of myCourses) courseTitlesById[c.id] = c.title
 
   const questions = isVerifiedTutor ? store.courseQuestions.filter((q) => myCourseIds.has(q.courseId)) : []
-  const conversations = store.conversations.filter((c) =>
-    c.participantIds.some((pid) => userIds.has(pid)),
-  )
+  const conversations = store.conversations
+    .filter(
+      (c) =>
+        c.participantIds.some((pid) => userIds.has(pid)) ||
+        Boolean(c.tutorUid && userIds.has(c.tutorUid)),
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.lastMessageAt || b.createdAt).getTime() -
+        new Date(a.lastMessageAt || a.createdAt).getTime(),
+    )
 
   return (
     <div className="flex flex-col gap-6">

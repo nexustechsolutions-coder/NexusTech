@@ -18,6 +18,7 @@ import {
 import { useFirebase } from '@/components/firebase/firebase-provider'
 import { SignedMaterialModal } from '@/components/portal/shared-modals'
 import { Button } from '@/components/ui/button'
+import { auth } from '@/lib/firebase/client'
 import { formatDateShort, formatDateTime, formatKes, formatKesMinor } from '@/lib/format'
 import type {
   Certificate,
@@ -1593,68 +1594,247 @@ export function AdminComplaintsClient({ complaints: initialComplaints }: { compl
   )
 }
 
-export function AdminMessagesClient({ conversations: initialConvs }: { conversations: Conversation[] }) {
-  const { syncNowToFirestore } = useFirebase()
-  const [convs, setConvs] = useState(initialConvs)
+type AdminConversationView = Conversation & {
+  tutorName?: string
+  tutorEmail?: string
+  unreadCount?: number
+}
+
+export function AdminMessagesClient({
+  conversations: initialConvs,
+  tutorDirectory = {},
+}: {
+  conversations: AdminConversationView[]
+  tutorDirectory?: Record<string, { fullName: string; email: string }>
+}) {
+  const { syncNowToFirestore, scheduleSyncToFirestore } = useFirebase()
+  const [convs, setConvs] = useState<AdminConversationView[]>(initialConvs)
   const [replies, setReplies] = useState<Record<string, string>>({})
+  const [searchQuery, setSearchQuery] = useState('')
+  const [filterMode, setFilterMode] = useState<'all' | 'tutor_admin' | 'unread'>('all')
+  const [sendingId, setSendingId] = useState<string | null>(null)
+  const [failedId, setFailedId] = useState<string | null>(null)
   const [err, setErr] = useState('')
 
   useEffect(() => {
     setConvs(initialConvs)
   }, [initialConvs])
 
-  async function send(conversationId: string) {
-    const body = (replies[conversationId] || '').trim()
-    if (!body) return
-    setErr('')
+  useEffect(() => {
+    let active = true
+    async function loadLatest() {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+        const headers: Record<string, string> = {}
+        if (idToken) headers.Authorization = `Bearer ${idToken}`
+        const res = await fetch('/api/messages', { headers, cache: 'no-store' })
+        if (!res.ok || !active) return
+        const data = (await res.json()) as { conversations?: AdminConversationView[] }
+        if (active && Array.isArray(data.conversations)) {
+          setConvs(data.conversations)
+        }
+      } catch {
+        // Keep initial SSR data on transient error
+      }
+    }
+    void loadLatest()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function getAuthHeaders() {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (idToken) headers.Authorization = `Bearer ${idToken}`
+    return headers
+  }
+
+  async function markRead(conversationId: string) {
     try {
       const res = await fetch('/api/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ action: 'mark_read', conversationId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.conversation) {
+        setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
+        scheduleSyncToFirestore()
+      }
+    } catch {
+      // ignore non-critical mark_read error
+    }
+  }
+
+  async function send(conversationId: string) {
+    const body = (replies[conversationId] || '').trim()
+    if (!body || sendingId) return
+    setErr('')
+    setFailedId(null)
+    setSendingId(conversationId)
+    try {
+      const res = await fetch('/api/messages', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ action: 'send', conversationId, body }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setErr(data.error || 'Could not send reply.')
+      if (!res.ok || !data.conversation) {
+        setErr(data.error || 'Could not send reply. Your text is preserved—please retry.')
+        setFailedId(conversationId)
         return
       }
       setConvs((prev) => prev.map((c) => (c.id === conversationId ? data.conversation : c)))
       setReplies((p) => ({ ...p, [conversationId]: '' }))
       await syncNowToFirestore().catch(() => {})
     } catch {
-      setErr('Network error sending message.')
+      setErr('Network error sending message. Your draft is preserved—please retry.')
+      setFailedId(conversationId)
+    } finally {
+      setSendingId(null)
     }
   }
 
+  function resolveTutorIdentity(c: AdminConversationView) {
+    const idCandidate = c.tutorUid || c.participantIds.find((pid) => Boolean(tutorDirectory[pid]))
+    const fromDir = idCandidate ? tutorDirectory[idCandidate] : undefined
+    return {
+      name: c.tutorName || fromDir?.fullName,
+      email: c.tutorEmail || fromDir?.email,
+      uid: idCandidate,
+    }
+  }
+
+  function getUnreadCount(c: AdminConversationView) {
+    if (typeof c.unreadCount === 'number') return c.unreadCount
+    return c.messages.filter((m) => m.senderRole !== 'admin' && m.isRead !== true).length
+  }
+
+  const totalUnread = convs.reduce((sum, c) => sum + getUnreadCount(c), 0)
+  const visibleConvs = convs.filter((c) => {
+    if (filterMode === 'tutor_admin' && c.kind !== 'tutor_admin') return false
+    if (filterMode === 'unread' && getUnreadCount(c) === 0) return false
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return true
+    const tutor = resolveTutorIdentity(c)
+    return (
+      c.subject.toLowerCase().includes(q) ||
+      (tutor.name || '').toLowerCase().includes(q) ||
+      (tutor.email || '').toLowerCase().includes(q) ||
+      c.messages.some((m) => m.body.toLowerCase().includes(q) || m.senderName.toLowerCase().includes(q))
+    )
+  })
+
   return (
     <div className="flex flex-col gap-4">
-      {err && <p className="text-sm text-destructive">{err}</p>}
-      {convs.map((c) => (
-        <div key={c.id} className="rounded-xl border bg-card p-5">
-          <p className="text-xs uppercase text-muted-foreground">{c.kind.replace('_', ' ')}</p>
-          <h2 className="font-semibold">{c.subject}</h2>
-          <div className="mt-3 flex flex-col gap-2">
-            {c.messages.map((m) => (
-              <div key={m.id} className="rounded-lg bg-muted/40 p-3 text-xs">
-                <span className="font-semibold">{m.senderName}</span> ({m.senderRole}) · {formatDateTime(m.createdAt)}
-                <p className="mt-1 text-sm">{m.body}</p>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 flex gap-2">
-            <input
-              value={replies[c.id] || ''}
-              onChange={(e) => setReplies((p) => ({ ...p, [c.id]: e.target.value }))}
-              placeholder="Write official admin response..."
-              className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
-            />
-            <Button type="button" size="sm" onClick={() => send(c.id)}>
-              <Send className="size-4" />
-              Send
-            </Button>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={filterMode === 'all' ? 'default' : 'outline'}
+            onClick={() => setFilterMode('all')}
+          >
+            All Threads ({convs.length})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={filterMode === 'tutor_admin' ? 'default' : 'outline'}
+            onClick={() => setFilterMode('tutor_admin')}
+          >
+            Tutor–Admin ({convs.filter((c) => c.kind === 'tutor_admin').length})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={filterMode === 'unread' ? 'default' : 'outline'}
+            onClick={() => setFilterMode('unread')}
+          >
+            Unread ({totalUnread})
+          </Button>
         </div>
-      ))}
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search tutor, email, subject or text..."
+          className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm sm:w-72"
+        />
+      </div>
+
+      {err && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
+      {visibleConvs.length === 0 ? (
+        <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">
+          No matching conversations found.
+        </div>
+      ) : (
+        visibleConvs.map((c) => {
+          const tutor = resolveTutorIdentity(c)
+          const unread = getUnreadCount(c)
+          return (
+            <div key={c.id} className="rounded-xl border bg-card p-5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span className="uppercase">{c.kind.replace('_', ' ')}</span>
+                    {tutor.name && (
+                      <>
+                        <span>·</span>
+                        <span className="font-medium text-foreground">Tutor: {tutor.name}</span>
+                        {tutor.email && <span>({tutor.email})</span>}
+                      </>
+                    )}
+                    {c.lastMessageAt && (
+                      <>
+                        <span>·</span>
+                        <span>Updated {formatDateTime(c.lastMessageAt)}</span>
+                      </>
+                    )}
+                  </div>
+                  <h2 className="mt-1 font-semibold">{c.subject}</h2>
+                </div>
+                {unread > 0 && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => markRead(c.id)}>
+                    {unread} Unread · Mark Read
+                  </Button>
+                )}
+              </div>
+              <div className="mt-3 flex flex-col gap-2">
+                {c.messages.map((m) => (
+                  <div key={m.id} className="rounded-lg bg-muted/40 p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                      <span>
+                        <span className="font-semibold text-foreground">{m.senderName}</span> ({m.senderRole})
+                      </span>
+                      <span>{formatDateTime(m.createdAt)}</span>
+                    </div>
+                    <p className="mt-1 text-sm text-foreground">{m.body}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 flex gap-2">
+                <input
+                  value={replies[c.id] || ''}
+                  onChange={(e) => setReplies((p) => ({ ...p, [c.id]: e.target.value }))}
+                  placeholder="Write official admin response..."
+                  className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-sm"
+                />
+                <Button type="button" size="sm" disabled={sendingId === c.id} onClick={() => send(c.id)}>
+                  <Send className="size-4" />
+                  {sendingId === c.id ? 'Sending...' : 'Send'}
+                </Button>
+                {failedId === c.id && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => send(c.id)}>
+                    Retry
+                  </Button>
+                )}
+              </div>
+            </div>
+          )
+        })
+      )}
     </div>
   )
 }

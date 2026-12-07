@@ -1,7 +1,12 @@
 import { redirect } from 'next/navigation'
 import { TutorEarningsClient } from '@/components/portal/tutor-client'
 import { formatDateShort, formatKesMinor } from '@/lib/format'
-import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getTutorPaymentAgreementState,
+  getUserIdsSet,
+  isVerifiedTutorAccount,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -13,7 +18,7 @@ export default async function TutorEarningsPage() {
   const store = getStore()
   if (!isVerifiedTutorAccount(user, store)) redirect('/tutor/application')
   const userIds = getUserIdsSet(user)
-  const agreements = store.commissionAgreements.filter((a) => userIds.has(a.tutorId))
+  const agreementState = getTutorPaymentAgreementState(user, store)
   const earnings = store.tutorEarnings.filter((e) => userIds.has(e.tutorId))
   const payouts = store.payoutBatches.flatMap((b) =>
     b.items.filter((i) => userIds.has(i.tutorId)).map((item) => ({ batch: b, item })),
@@ -48,8 +53,13 @@ export default async function TutorEarningsPage() {
       </div>
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold">Commission Agreements</h2>
-        <TutorEarningsClient agreements={agreements} />
+        <h2 className="text-lg font-semibold">Platform Payment Agreement</h2>
+        <TutorEarningsClient
+          agreements={agreementState.agreements}
+          acceptances={agreementState.acceptances}
+          payoutSchedule={store.settings.payoutSchedule}
+          minPayoutKes={store.settings.minPayoutKes}
+        />
       </section>
 
       <section className="flex flex-col gap-3">

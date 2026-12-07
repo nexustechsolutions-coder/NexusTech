@@ -1,6 +1,11 @@
 import { redirect } from 'next/navigation'
 import { TutorClassesClient } from '@/components/portal/tutor-client'
-import { getAuthenticatedUser, getUserIdsSet, isVerifiedTutorAccount } from '@/lib/server/domain'
+import {
+  getAuthenticatedUser,
+  getTutorPaymentAgreementState,
+  getUserIdsSet,
+  isVerifiedTutorAccount,
+} from '@/lib/server/domain'
 import { getStore } from '@/lib/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -14,6 +19,7 @@ export default async function TutorClassesPage() {
   const userIds = getUserIdsSet(user)
   const courses = store.courses.filter((c) => userIds.has(c.tutorId))
   const classes = store.liveClasses.filter((c) => userIds.has(c.tutorId))
+  const agreementState = getTutorPaymentAgreementState(user, store)
 
   const enrolledStudentsByCourse: Record<
     string,
@@ -47,13 +53,14 @@ export default async function TutorClassesPage() {
       <div>
         <h1 className="text-2xl font-bold">Live Classes & Daily.co Video</h1>
         <p className="text-sm text-muted-foreground">
-          Schedule classes with Daily.co rooms, invite enrolled learners, host live sessions, and track attendance.
+          Schedule classes with Daily.co rooms, invite enrolled learners, start and host live sessions, and track attendance.
         </p>
       </div>
       <TutorClassesClient
         courses={courses}
         classes={classes}
         enrolledStudentsByCourse={enrolledStudentsByCourse}
+        hasAcceptedAgreement={agreementState.hasAcceptedLatest}
       />
     </div>
   )

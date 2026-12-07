@@ -168,10 +168,29 @@
         "applicableServices": { "type": "string", "maxLength": 300 },
         "status": { "type": "string", "enum": ["draft", "pending_acceptance", "active", "superseded", "terminated"] },
         "effectiveFrom": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "tutorId", "tutorName", "version", "platformPercent", "tutorPercent", "applicableServices", "status", "effectiveFrom", "createdAt", "updatedAt"]
+    },
+    "PaymentAgreementAcceptance": {
+      "title": "PaymentAgreementAcceptance",
+      "description": "Auditable tutor acceptance record for a specific platform payment agreement version.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agreementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agreementVersion": { "type": "number" },
+        "commissionPercentage": { "type": "number" },
+        "tutorSharePercentage": { "type": "number" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["active", "superseded", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tutorUid", "agreementId", "agreementVersion", "commissionPercentage", "tutorSharePercentage", "acceptedAt", "status", "createdAt", "updatedAt"]
     },
     "PaymentTransaction": {
       "title": "PaymentTransaction",
@@ -261,6 +280,8 @@
         "authorizedStudentIds": { "type": "array" },
         "recordingPath": { "type": "string", "maxLength": 300 },
         "attendees": { "type": "array" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "startedBy": { "type": "string", "maxLength": 128 },
         "completedAt": { "type": "string", "format": "date-time" },
         "cancelledAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -340,6 +361,11 @@
         "kind": { "type": "string", "enum": ["tutor_admin", "student_tutor", "support"] },
         "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
         "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminGroup": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["open", "resolved", "archived"] },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
         "participantIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -368,6 +394,8 @@
         "senderRole": { "type": "string", "enum": ["student", "tutor", "admin"] },
         "participantIds": { "type": "array" },
         "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "isRead": { "type": "boolean" },
+        "readAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "senderId", "senderName", "senderRole", "participantIds", "body", "createdAt"]
@@ -510,6 +538,10 @@
     "/commissionAgreements/{agreementId}": {
       "schema": { "$ref": "#/entities/CommissionAgreement" },
       "description": "Platform-tutor revenue sharing agreements."
+    },
+    "/paymentAgreementAcceptances/{acceptanceId}": {
+      "schema": { "$ref": "#/entities/PaymentAgreementAcceptance" },
+      "description": "Auditable tutor acceptance records per payment agreement version."
     },
     "/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentTransaction" },

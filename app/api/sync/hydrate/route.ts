@@ -46,6 +46,7 @@ function detectUntrustedEscalationAttempt(
     'payments',
     'tutorEarnings',
     'commissionAgreements',
+    'paymentAgreementAcceptances',
     'assessments',
     'assessmentAttempts',
     'certificates',

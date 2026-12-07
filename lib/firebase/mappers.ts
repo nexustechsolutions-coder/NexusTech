@@ -13,6 +13,7 @@ import type {
   Enrollment,
   LiveClass,
   NotificationItem,
+  PaymentAgreementAcceptance,
   PaymentTransaction,
   PlatformSettings,
   StudentProfile,
@@ -235,6 +236,26 @@ export function toFirestoreCommissionAgreement(ag: CommissionAgreement, ts: Fiel
     applicableServices: clampNonEmptyStr(ag.applicableServices, 300, 'Courses and live classes'),
     status: ag.status,
     effectiveFrom: clampNonEmptyStr(ag.effectiveFrom, 64, new Date().toISOString().slice(0, 10)),
+    ...(ag.acceptedAt ? { acceptedAt: clampStr(ag.acceptedAt, 64) } : {}),
+    ...(isCreate ? { createdAt: ts } : {}),
+    updatedAt: ts,
+  }
+}
+
+export function toFirestorePaymentAgreementAcceptance(
+  acc: PaymentAgreementAcceptance,
+  ts: FieldValue,
+  isCreate: boolean,
+) {
+  return {
+    id: clampId(acc.id),
+    tutorUid: clampId(acc.tutorUid),
+    agreementId: clampId(acc.agreementId),
+    agreementVersion: Math.max(1, Number(acc.agreementVersion || 1)),
+    commissionPercentage: Number(acc.commissionPercentage),
+    tutorSharePercentage: Number(acc.tutorSharePercentage),
+    acceptedAt: clampNonEmptyStr(acc.acceptedAt, 64, new Date().toISOString()),
+    status: acc.status,
     ...(isCreate ? { createdAt: ts } : {}),
     updatedAt: ts,
   }
@@ -318,6 +339,8 @@ export function toFirestoreLiveClass(cls: LiveClass, ts: FieldValue, isCreate: b
       : {}),
     ...(cls.recordingPath ? { recordingPath: clampStr(cls.recordingPath, 300) } : {}),
     attendees: (cls.attendees || []).slice(0, 200),
+    ...(cls.startedAt ? { startedAt: clampStr(cls.startedAt, 64) } : {}),
+    ...(cls.startedBy ? { startedBy: clampId(cls.startedBy) } : {}),
     ...(cls.completedAt ? { completedAt: clampStr(cls.completedAt, 64) } : {}),
     ...(cls.cancelledAt ? { cancelledAt: clampStr(cls.cancelledAt, 64) } : {}),
     ...(isCreate ? { createdAt: ts } : {}),
@@ -385,14 +408,40 @@ export function toFirestoreCertificate(cert: Certificate, ts: FieldValue, isCrea
 }
 
 export function toFirestoreConversation(conv: Conversation, creatorId: string, ts: FieldValue, isCreate: boolean) {
+  const lastMsg = conv.messages?.[conv.messages.length - 1]
+  const resolvedLastAt = conv.lastMessageAt || lastMsg?.createdAt
+  const resolvedPreview = conv.lastMessagePreview || (lastMsg?.body ? clampStr(lastMsg.body, 300) : undefined)
   return {
     id: clampId(conv.id),
     kind: conv.kind,
-    subject: clampStr(conv.subject, 200, 'Conversation'),
+    subject: clampNonEmptyStr(conv.subject, 200, 'Conversation'),
     creatorId: clampId(creatorId),
+    ...(conv.tutorUid ? { tutorUid: clampId(conv.tutorUid) } : {}),
+    ...(conv.adminGroup !== undefined ? { adminGroup: Boolean(conv.adminGroup) } : {}),
+    ...(conv.status ? { status: conv.status } : {}),
+    ...(resolvedLastAt ? { lastMessageAt: clampStr(resolvedLastAt, 64) } : {}),
+    ...(resolvedPreview ? { lastMessagePreview: clampStr(resolvedPreview, 300) } : {}),
     participantIds: clampStrList(conv.participantIds, 10, 128).map((p) => clampId(p)),
     ...(isCreate ? { createdAt: ts } : {}),
     updatedAt: ts,
+  }
+}
+
+export function toFirestoreConversationMessage(
+  msg: Conversation['messages'][number],
+  participantIds: string[],
+  createdAtValue: unknown,
+) {
+  return {
+    id: clampId(msg.id),
+    senderId: clampId(msg.senderId),
+    senderName: clampNonEmptyStr(msg.senderName, 120, 'User'),
+    senderRole: msg.senderRole,
+    participantIds: clampStrList(participantIds, 10, 128).map((p) => clampId(p)),
+    body: clampNonEmptyStr(msg.body, 4000, 'Message'),
+    ...(msg.isRead !== undefined ? { isRead: Boolean(msg.isRead) } : { isRead: false }),
+    ...(msg.readAt ? { readAt: clampStr(msg.readAt, 64) } : {}),
+    createdAt: createdAtValue,
   }
 }
 
