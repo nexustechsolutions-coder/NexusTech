@@ -612,7 +612,17 @@ export async function fetchUserScopedFromFirestore(
       : safeListQuery('tutorEarnings', where('tutorId', '==', cleanUid)),
     isAdminUser
       ? safeListQuery('liveClasses')
-      : safeListQuery('liveClasses', where('status', 'in', ['scheduled', 'live', 'completed'])),
+      : Promise.all([
+          safeListQuery('liveClasses', where('tutorId', '==', cleanUid)),
+          safeListQuery('liveClasses', where('status', 'in', ['scheduled', 'live', 'completed'])),
+        ]).then(([tutorOwned, activeOrDone]) => {
+          const byId = new Map<string, Record<string, unknown>>()
+          for (const item of [...tutorOwned, ...activeOrDone]) {
+            const key = typeof item.id === 'string' ? item.id : ''
+            if (key && !byId.has(key)) byId.set(key, item)
+          }
+          return Array.from(byId.values())
+        }),
     isAdminUser
       ? safeListQuery('assessments')
       : safeListQuery('assessments', where('isPublished', '==', true)),

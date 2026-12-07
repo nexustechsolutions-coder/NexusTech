@@ -92,52 +92,86 @@ export function StudentClassesClient({
 }: {
   classes: { cls: LiveClass; courseTitle: string; tutorName: string; recordingToken?: string }[]
 }) {
+  const [classList, setClassList] = useState(classes)
+  const [tab, setTab] = useState<'upcoming' | 'completed' | 'cancelled'>('upcoming')
   const [activeClass, setActiveClass] = useState<{ id: string; title: string; courseTitle: string } | null>(null)
   const [activeRecording, setActiveRecording] = useState<{ token: string; title: string } | null>(null)
 
+  const upcomingItems = classList.filter((item) =>
+    item.cls.status === 'live' || item.cls.status === 'scheduled' || item.cls.status === 'postponed',
+  )
+  const completedItems = classList.filter((item) => item.cls.status === 'completed')
+  const cancelledItems = classList.filter((item) => item.cls.status === 'cancelled')
+
+  const visibleItems =
+    tab === 'upcoming' ? upcomingItems : tab === 'completed' ? completedItems : cancelledItems
+
   return (
     <>
-      <div className="flex flex-col gap-4">
-        {classes.map(({ cls, courseTitle, tutorName, recordingToken }) => (
-          <div key={cls.id} className="flex flex-col justify-between gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground capitalize">{cls.status}</span>
-                <span>·</span>
-                <span>{courseTitle}</span>
-                <span>·</span>
-                <span>Tutor: {tutorName}</span>
-              </div>
-              <h3 className="text-base font-semibold">{cls.title}</h3>
-              <p className="text-sm text-muted-foreground">{cls.description}</p>
-              <p className="text-xs text-muted-foreground">
-                {formatDateTime(cls.scheduledStart)} · {cls.durationMinutes} minutes
-              </p>
-            </div>
+      <div className="flex flex-wrap gap-2 border-b pb-3">
+        <Button type="button" size="sm" variant={tab === 'upcoming' ? 'default' : 'outline'} onClick={() => setTab('upcoming')}>
+          Upcoming & Live ({upcomingItems.length})
+        </Button>
+        <Button type="button" size="sm" variant={tab === 'completed' ? 'default' : 'outline'} onClick={() => setTab('completed')}>
+          Completed ({completedItems.length})
+        </Button>
+        <Button type="button" size="sm" variant={tab === 'cancelled' ? 'default' : 'outline'} onClick={() => setTab('cancelled')}>
+          Cancelled ({cancelledItems.length})
+        </Button>
+      </div>
 
-            <div className="flex flex-wrap gap-2">
-              {(cls.status === 'live' || cls.status === 'scheduled') && (
-                <Button
-                  type="button"
-                  onClick={() => setActiveClass({ id: cls.id, title: cls.title, courseTitle })}
-                >
-                  <Video className="size-4" aria-hidden="true" />
-                  {cls.status === 'live' ? 'Join Live Now' : 'Enter Classroom'}
-                </Button>
-              )}
-              {cls.status === 'completed' && recordingToken && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setActiveRecording({ token: recordingToken, title: `${cls.title} (Recording)` })}
-                >
-                  <FolderLock className="size-4" aria-hidden="true" />
-                  Watch Recording
-                </Button>
-              )}
-            </div>
+      <div className="flex flex-col gap-4">
+        {visibleItems.length === 0 ? (
+          <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">
+            No classes in this category.
           </div>
-        ))}
+        ) : (
+          visibleItems.map(({ cls, courseTitle, tutorName, recordingToken }) => (
+            <div key={cls.id} className="flex flex-col justify-between gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="font-medium capitalize text-foreground">{cls.status}</span>
+                  <span>·</span>
+                  <span>{courseTitle}</span>
+                  <span>·</span>
+                  <span>Tutor: {tutorName}</span>
+                </div>
+                <h3 className="text-base font-semibold">{cls.title}</h3>
+                {cls.description && <p className="text-sm text-muted-foreground">{cls.description}</p>}
+                <p className="text-xs text-muted-foreground">
+                  {formatDateTime(cls.scheduledStart)} · {cls.durationMinutes} minutes
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {(cls.status === 'live' || cls.status === 'scheduled' || cls.status === 'postponed') && (
+                  <Button
+                    type="button"
+                    onClick={() => setActiveClass({ id: cls.id, title: cls.title, courseTitle })}
+                  >
+                    <Video className="size-4" aria-hidden="true" />
+                    {cls.status === 'live' ? 'Join Live Class' : 'Join Classroom'}
+                  </Button>
+                )}
+                {cls.status === 'completed' && recordingToken && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setActiveRecording({ token: recordingToken, title: `${cls.title} (Recording)` })}
+                  >
+                    <FolderLock className="size-4" aria-hidden="true" />
+                    Watch Recording
+                  </Button>
+                )}
+                {cls.status === 'cancelled' && (
+                  <span className="rounded-md bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive">
+                    Cancelled
+                  </span>
+                )}
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {activeClass && (
@@ -146,6 +180,11 @@ export function StudentClassesClient({
           classId={activeClass.id}
           classTitle={activeClass.title}
           courseTitle={activeClass.courseTitle}
+          onStatusUpdated={(updated) =>
+            setClassList((prev) =>
+              prev.map((item) => (item.cls.id === updated.id ? { ...item, cls: updated } : item)),
+            )
+          }
           onClose={() => setActiveClass(null)}
         />
       )}

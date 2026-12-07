@@ -47,9 +47,14 @@ export default async function TutorDashboardPage() {
             Manage courses, live classrooms, AI-assisted marking and weekly revenue-sharing payouts.
           </p>
         </div>
-        <Link href="/tutor/courses/new" className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
-          Create New Course
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/tutor/classes" className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted">
+            Live Classes
+          </Link>
+          <Link href="/tutor/courses/new" className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+            Create New Course
+          </Link>
+        </div>
       </div>
 
       {pendingAgreement && (
@@ -103,16 +108,21 @@ export default async function TutorDashboardPage() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border bg-card p-5">
-          <h2 className="flex items-center gap-2 font-semibold">
-            <CalendarClock className="size-4 text-brand-royal" />
-            Upcoming Live Classes
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <CalendarClock className="size-4 text-brand-royal" />
+              Upcoming Live Classes
+            </h2>
+            <Link href="/tutor/classes" className="text-xs font-medium text-brand-royal hover:underline">
+              Schedule & manage
+            </Link>
+          </div>
           <div className="mt-3 flex flex-col gap-2">
             {upcomingClasses.map((cls) => (
               <div key={cls.id} className="flex items-center justify-between rounded-lg border p-3 text-sm">
                 <div>
                   <p className="font-medium">{cls.title}</p>
-                  <p className="text-xs text-muted-foreground">{formatDateTime(cls.scheduledStart)}</p>
+                  <p className="text-xs text-muted-foreground">{formatDateTime(cls.scheduledStart)} · <span className="capitalize">{cls.status}</span></p>
                 </div>
                 <Link href="/tutor/classes" className="text-xs font-medium text-brand-royal hover:underline">
                   Manage
@@ -126,6 +136,7 @@ export default async function TutorDashboardPage() {
         <section className="rounded-xl border bg-card p-5">
           <h2 className="font-semibold">Quick Actions</h2>
           <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+            <Link href="/tutor/classes" className="rounded-lg border p-3 hover:bg-muted">Schedule Live Class</Link>
             <Link href="/tutor/content" className="rounded-lg border p-3 hover:bg-muted">Upload Course Materials</Link>
             <Link href="/tutor/assessments" className="rounded-lg border p-3 hover:bg-muted">Create AI-Assisted Exam</Link>
             <Link href="/tutor/marking" className="rounded-lg border p-3 hover:bg-muted">Supervise Marking Queue</Link>

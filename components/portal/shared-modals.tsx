@@ -1,23 +1,29 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import DailyIframe, { type DailyCall, type DailyParticipant } from '@daily-co/daily-js'
 import { getBlob, ref } from 'firebase/storage'
 import {
+  AlertCircle,
   FileText,
+  Loader2,
   Lock,
   Mic,
   MicOff,
+  MonitorOff,
   MonitorUp,
   Printer,
   Send,
   ShieldCheck,
+  Users,
   Video,
   VideoOff,
   X,
 } from 'lucide-react'
 import { useFirebase } from '@/components/firebase/firebase-provider'
 import { Button } from '@/components/ui/button'
-import { storage } from '@/lib/firebase/client'
+import { auth, storage } from '@/lib/firebase/client'
+import type { LiveClass } from '@/lib/types'
 
 export function SignedMaterialModal({
   signedToken,
@@ -193,25 +199,44 @@ export function LiveClassroomModal({
   classTitle,
   courseTitle,
   onClose,
+  onStatusUpdated,
 }: {
   classId: string
   classTitle: string
   courseTitle: string
   onClose: () => void
+  onStatusUpdated?: (updatedClass: LiveClass) => void
 }) {
   const { scheduleSyncToFirestore } = useFirebase()
+  const videoContainerRef = useRef<HTMLDivElement | null>(null)
+  const callFrameRef = useRef<DailyCall | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const onStatusUpdatedRef = useRef(onStatusUpdated)
+  onStatusUpdatedRef.current = onStatusUpdated
+
   const [joining, setJoining] = useState(true)
   const [error, setError] = useState('')
+  const [callError, setCallError] = useState('')
+  const [connected, setConnected] = useState(false)
+  const [endingClass, setEndingClass] = useState(false)
   const [session, setSession] = useState<{
     provider: string
     roomName: string
-    domainConfigured: boolean
+    roomUrl: string
+    token: string
+    isOwner: boolean
+    userName: string
   } | null>(null)
   const [micOn, setMicOn] = useState(true)
   const [camOn, setCamOn] = useState(true)
+  const [screenSharing, setScreenSharing] = useState(false)
+  const [participants, setParticipants] = useState<
+    { id: string; name: string; isOwner: boolean; isLocal: boolean; audio: boolean; video: boolean }[]
+  >([])
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState<{ sender: string; text: string; time: string }[]>([
-    { sender: 'Classroom System', text: 'Attendance recorded automatically upon authorized entry.', time: 'Now' },
+    { sender: 'Classroom System', text: 'Attendance recorded automatically upon authorized Daily.co entry.', time: 'Now' },
   ])
 
   useEffect(() => {
@@ -219,31 +244,58 @@ export function LiveClassroomModal({
     let active = true
     setJoining(true)
     setError('')
+    setCallError('')
 
-    fetch('/api/classes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'join', classId }),
-      signal: controller.signal,
-    })
-      .then(async (r) => {
-        const d = await r.json()
-        if (!r.ok) throw new Error(d.error || 'Access denied')
+    async function authorizeEntry() {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (idToken) headers.Authorization = `Bearer ${idToken}`
+
+        const r = await fetch('/api/classes', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action: 'join', classId }),
+          signal: controller.signal,
+        })
+        const d = (await r.json()) as {
+          error?: string
+          liveClass?: LiveClass
+          access?: {
+            provider: string
+            token: string
+            roomName: string
+            roomUrl: string
+            isOwner: boolean
+            domainConfigured: boolean
+          }
+        }
+        if (!r.ok || !d.access?.token || !d.access?.roomUrl) {
+          throw new Error(d.error || 'Daily.co classroom authorization failed.')
+        }
         if (!active) return
+
+        if (d.liveClass) {
+          onStatusUpdatedRef.current?.(d.liveClass)
+        }
         setSession({
           provider: d.access.provider,
-          roomName: d.liveClass.roomName,
-          domainConfigured: d.access.domainConfigured,
+          roomName: d.access.roomName || d.liveClass?.roomName || classId,
+          roomUrl: d.access.roomUrl,
+          token: d.access.token,
+          isOwner: Boolean(d.access.isOwner),
+          userName: auth.currentUser?.displayName || 'Participant',
         })
         scheduleSyncToFirestore()
-      })
-      .catch((e) => {
+      } catch (e) {
         if (!active || (e instanceof DOMException && e.name === 'AbortError')) return
         setError(e instanceof Error ? e.message : 'Unable to join classroom.')
-      })
-      .finally(() => {
+      } finally {
         if (active) setJoining(false)
-      })
+      }
+    }
+
+    void authorizeEntry()
 
     return () => {
       active = false
@@ -251,59 +303,253 @@ export function LiveClassroomModal({
     }
   }, [classId, scheduleSyncToFirestore])
 
+  useEffect(() => {
+    const container = videoContainerRef.current
+    if (!container || !session) return
+
+    let disposed = false
+    const callFrame = DailyIframe.createFrame(container, {
+      showLeaveButton: false,
+      showFullscreenButton: true,
+      iframeStyle: {
+        width: '100%',
+        height: '100%',
+        minHeight: '420px',
+        border: '0',
+        borderRadius: '0.75rem',
+      },
+    })
+    callFrameRef.current = callFrame
+
+    const syncParticipants = () => {
+      if (disposed) return
+      const map = callFrame.participants() as Record<string, DailyParticipant>
+      const list = Object.values(map).map((p) => ({
+        id: p.session_id,
+        name: p.user_name || (p.owner ? 'Tutor Host' : 'Student'),
+        isOwner: Boolean(p.owner),
+        isLocal: Boolean(p.local),
+        audio: Boolean(p.audio),
+        video: Boolean(p.video),
+      }))
+      setParticipants(list)
+      const local = map.local
+      if (local) {
+        setMicOn(Boolean(local.audio))
+        setCamOn(Boolean(local.video))
+        setScreenSharing(Boolean(local.screen))
+      }
+    }
+
+    callFrame.on('joined-meeting', () => {
+      if (disposed) return
+      setConnected(true)
+      setCallError('')
+      syncParticipants()
+    })
+    callFrame.on('participant-joined', syncParticipants)
+    callFrame.on('participant-updated', syncParticipants)
+    callFrame.on('participant-left', syncParticipants)
+    callFrame.on('left-meeting', () => {
+      if (disposed) return
+      setConnected(false)
+      onCloseRef.current()
+    })
+    callFrame.on('app-message', (ev) => {
+      if (disposed || !ev?.data || typeof ev.data !== 'object') return
+      const msg = ev.data as { kind?: string; sender?: string; text?: string; time?: string }
+      if (msg.kind === 'chat' && msg.text) {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            sender: msg.sender || 'Participant',
+            text: msg.text!,
+            time: msg.time || new Date().toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }),
+          },
+        ])
+      }
+    })
+    callFrame.on('error', (ev) => {
+      if (disposed) return
+      setCallError(ev?.errorMsg || 'Live video connection encountered an error.')
+    })
+
+    void callFrame
+      .join({
+        url: session.roomUrl,
+        token: session.token,
+      })
+      .catch((err) => {
+        if (disposed) return
+        setCallError(
+          err instanceof Error
+            ? `Failed to connect to Daily.co room: ${err.message}`
+            : 'Failed to connect to Daily.co video room.',
+        )
+      })
+
+    return () => {
+      disposed = true
+      callFrameRef.current = null
+      void callFrame
+        .leave()
+        .catch(() => {})
+        .finally(() => {
+          void callFrame.destroy().catch(() => {})
+        })
+    }
+  }, [session])
+
+  function toggleMic() {
+    const cf = callFrameRef.current
+    if (!cf) return
+    const next = !micOn
+    cf.setLocalAudio(next)
+    setMicOn(next)
+  }
+
+  function toggleCamera() {
+    const cf = callFrameRef.current
+    if (!cf) return
+    const next = !camOn
+    cf.setLocalVideo(next)
+    setCamOn(next)
+  }
+
+  async function toggleScreenShare() {
+    const cf = callFrameRef.current
+    if (!cf) return
+    try {
+      if (screenSharing) {
+        cf.stopScreenShare()
+        setScreenSharing(false)
+      } else {
+        await cf.startScreenShare()
+        setScreenSharing(true)
+      }
+    } catch {
+      setScreenSharing(false)
+    }
+  }
+
+  async function handleLeave() {
+    const cf = callFrameRef.current
+    if (cf) {
+      await cf.leave().catch(() => {})
+    }
+    onClose()
+  }
+
+  async function handleEndClassForAll() {
+    if (!session?.isOwner || endingClass) return
+    setEndingClass(true)
+    try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (idToken) headers.Authorization = `Bearer ${idToken}`
+      const res = await fetch('/api/classes', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'status',
+          classId,
+          status: 'completed',
+          recordingPath: `recordings/${classId}.mp4`,
+        }),
+      })
+      const data = (await res.json()) as { liveClass?: LiveClass }
+      if (res.ok && data.liveClass) {
+        onStatusUpdatedRef.current?.(data.liveClass)
+        scheduleSyncToFirestore()
+      }
+    } finally {
+      setEndingClass(false)
+      await handleLeave()
+    }
+  }
+
   function sendChat(e: React.FormEvent) {
     e.preventDefault()
     if (!chatInput.trim()) return
-    setChatMessages((prev) => [
-      ...prev,
-      { sender: 'You', text: chatInput.trim(), time: new Date().toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }) },
-    ])
+    const text = chatInput.trim()
+    const time = new Date().toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' })
+    const sender = session?.userName || 'You'
+    setChatMessages((prev) => [...prev, { sender: 'You', text, time }])
+    callFrameRef.current?.sendAppMessage({ kind: 'chat', sender, text, time }, '*')
     setChatInput('')
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label={classTitle}>
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border bg-card shadow-2xl">
-        <div className="flex items-center justify-between border-b bg-brand-navy px-5 py-4 text-white">
+      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border bg-card shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-brand-navy px-5 py-3.5 text-white">
           <div>
             <p className="text-xs text-brand-teal">{courseTitle}</p>
             <h2 className="font-semibold">{classTitle}</h2>
           </div>
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            Leave Class
-          </Button>
+          <div className="flex items-center gap-2">
+            {session?.isOwner && (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={endingClass}
+                onClick={handleEndClassForAll}
+              >
+                {endingClass ? 'Completing...' : 'End & Complete Class'}
+              </Button>
+            )}
+            <Button type="button" variant="secondary" size="sm" onClick={handleLeave}>
+              Leave Class
+            </Button>
+          </div>
         </div>
 
         {joining ? (
-          <div className="p-10 text-center text-sm text-muted-foreground">Authorizing classroom session...</div>
+          <div className="flex flex-col items-center justify-center gap-3 p-12 text-center text-sm text-muted-foreground">
+            <Loader2 className="size-6 animate-spin text-brand-royal" aria-hidden="true" />
+            <p>Authorizing Daily.co classroom session and generating meeting token...</p>
+          </div>
         ) : error ? (
-          <div className="p-8 text-center text-sm text-destructive">{error}</div>
+          <div className="flex flex-col items-center gap-3 p-10 text-center">
+            <AlertCircle className="size-8 text-destructive" aria-hidden="true" />
+            <p className="max-w-lg text-sm font-medium text-destructive">{error}</p>
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          </div>
         ) : (
-          <div className="grid flex-1 overflow-hidden md:grid-cols-3">
-            <div className="flex flex-col justify-between bg-slate-950 p-6 text-white md:col-span-2">
-              <div className="flex items-center justify-between text-xs text-white/70">
-                <span>Room: <span className="font-mono">{session?.roomName}</span></span>
+          <div className="grid flex-1 overflow-hidden lg:grid-cols-4">
+            <div className="flex flex-col justify-between bg-slate-950 p-4 text-white lg:col-span-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-white/80">
                 <span>
-                  {session?.domainConfigured
-                    ? 'Daily.co Live Stream Connected'
-                    : 'Daily.co Sandbox Room (Set DAILY_API_KEY & DAILY_DOMAIN for live WebRTC)'}
+                  Room: <span className="font-mono">{session?.roomName}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-block size-2 rounded-full ${connected ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                  />
+                  {connected ? 'Daily.co Live Stream Connected' : 'Connecting to Daily.co room...'}
                 </span>
               </div>
 
-              <div className="my-8 flex flex-col items-center justify-center gap-3 rounded-xl border border-white/10 bg-white/5 py-16 text-center">
-                <Video className="size-10 text-brand-teal" aria-hidden="true" />
-                <p className="font-semibold">{camOn ? 'Camera Active' : 'Camera Muted'}</p>
-                <p className="max-w-sm text-xs text-white/70">
-                  Authorized classroom stream for enrolled participants. Attendance and participant controls active.
-                </p>
-              </div>
+              {callError && (
+                <div className="mb-2 rounded-lg border border-destructive/50 bg-destructive/20 px-3 py-2 text-xs text-red-200">
+                  {callError}
+                </div>
+              )}
 
-              <div className="flex flex-wrap items-center justify-center gap-3">
+              <div
+                ref={videoContainerRef}
+                className="relative flex-1 min-h-[420px] w-full overflow-hidden rounded-xl border border-white/10 bg-black"
+              />
+
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
                 <Button
                   type="button"
                   variant={micOn ? 'secondary' : 'destructive'}
-                  size="lg"
-                  onClick={() => setMicOn((v) => !v)}
+                  size="default"
+                  onClick={toggleMic}
                 >
                   {micOn ? <Mic className="size-4" /> : <MicOff className="size-4" />}
                   {micOn ? 'Mute Mic' : 'Unmute Mic'}
@@ -311,32 +557,53 @@ export function LiveClassroomModal({
                 <Button
                   type="button"
                   variant={camOn ? 'secondary' : 'destructive'}
-                  size="lg"
-                  onClick={() => setCamOn((v) => !v)}
+                  size="default"
+                  onClick={toggleCamera}
                 >
                   {camOn ? <Video className="size-4" /> : <VideoOff className="size-4" />}
-                  {camOn ? 'Stop Video' : 'Start Video'}
+                  {camOn ? 'Camera Off' : 'Camera On'}
                 </Button>
                 <Button
                   type="button"
-                  variant="outline"
-                  size="lg"
-                  className="border-white/20 bg-transparent text-white hover:bg-white/10"
-                  onClick={() =>
-                    setChatMessages((prev) => [
-                      ...prev,
-                      { sender: 'System', text: 'Screen sharing readiness checked.', time: 'Now' },
-                    ])
-                  }
+                  variant={screenSharing ? 'secondary' : 'outline'}
+                  size="default"
+                  className={screenSharing ? '' : 'border-white/20 bg-transparent text-white hover:bg-white/10'}
+                  onClick={toggleScreenShare}
                 >
-                  <MonitorUp className="size-4" />
-                  Share Screen
+                  {screenSharing ? <MonitorOff className="size-4" /> : <MonitorUp className="size-4" />}
+                  {screenSharing ? 'Stop Share' : 'Share Screen'}
                 </Button>
               </div>
             </div>
 
-            <div className="flex flex-col border-l bg-card">
-              <div className="border-b px-4 py-3 text-sm font-semibold">Classroom Chat</div>
+            <div className="flex flex-col border-l bg-card lg:col-span-1">
+              <div className="border-b px-4 py-3">
+                <div className="flex items-center justify-between text-sm font-semibold">
+                  <span className="flex items-center gap-1.5">
+                    <Users className="size-4 text-brand-royal" aria-hidden="true" />
+                    Participants ({participants.length})
+                  </span>
+                </div>
+                {participants.length > 0 && (
+                  <ul className="mt-2 flex max-h-28 flex-col gap-1 overflow-y-auto text-xs">
+                    {participants.map((p) => (
+                      <li key={p.id} className="flex items-center justify-between rounded bg-muted/40 px-2 py-1">
+                        <span className="truncate font-medium">
+                          {p.name}
+                          {p.isLocal ? ' (You)' : ''}
+                          {p.isOwner ? ' · Host' : ''}
+                        </span>
+                        <span className="flex items-center gap-1 text-muted-foreground">
+                          {p.audio ? <Mic className="size-3 text-success" /> : <MicOff className="size-3" />}
+                          {p.video ? <Video className="size-3 text-success" /> : <VideoOff className="size-3" />}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="border-b px-4 py-2.5 text-sm font-semibold">Classroom Chat</div>
               <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-4 text-xs">
                 {chatMessages.map((m, idx) => (
                   <div key={idx} className="rounded-lg bg-muted/50 p-2.5">
@@ -352,7 +619,7 @@ export function LiveClassroomModal({
                 <input
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Ask in class..."
+                  placeholder="Message classroom..."
                   className="h-9 flex-1 rounded-lg border border-input bg-background px-3 text-xs"
                 />
                 <Button type="submit" size="icon" className="size-9" aria-label="Send chat">

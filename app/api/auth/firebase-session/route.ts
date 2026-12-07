@@ -1,3 +1,4 @@
+import { isTrustedAdminIdentity } from '@/lib/auth/admin-config'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import {
@@ -129,12 +130,18 @@ export async function POST(req: NextRequest) {
       linkFromUserId,
     })
 
+    const isAdminIdentity = isTrustedAdminIdentity({
+      email: decoded.email,
+      uid: decoded.uid,
+      emailVerified: decoded.emailVerified,
+    })
     const tutorApp = getTutorApplicationForUser(user.id, user.firebaseUid)
     const isVerifiedTutor = isVerifiedTutorAccount(user)
     const hasTutorApplication = Boolean(
-      tutorApp ||
-        intendedRole === 'tutor' ||
-        ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor),
+      !user.roles.includes('admin') &&
+        (tutorApp ||
+          intendedRole === 'tutor' ||
+          ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor)),
     )
 
     const sessionToken = signSessionToken(user.id, user.activeRole, undefined, {
@@ -156,7 +163,7 @@ export async function POST(req: NextRequest) {
     })
     const res = NextResponse.json({
       user: sanitizeUser(user),
-      isAdminEmail: decoded.email === 'nexustech8601@gmail.com',
+      isAdminEmail: isAdminIdentity || user.roles.includes('admin'),
       hasTutorApplication,
       isVerifiedTutor,
     })

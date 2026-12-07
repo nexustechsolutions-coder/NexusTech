@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { isConfiguredAdminEmail } from '@/lib/auth/admin-config'
 import type {
   Announcement,
   Assessment,
@@ -206,8 +207,34 @@ function isLiveStoreValid(parsed: PlatformStore): boolean {
   return true
 }
 
+function reconcileConfiguredAdminAccounts(store: PlatformStore): boolean {
+  let changed = false
+  for (const user of store.users) {
+    if (!user.isSuspended && user.emailVerified !== false && isConfiguredAdminEmail(user.email)) {
+      const nextRoles = Array.from(
+        new Set([...user.roles.filter((role) => role !== 'student'), 'admin']),
+      ) as User['roles']
+      if (
+        nextRoles.length !== user.roles.length ||
+        !user.roles.includes('admin') ||
+        user.activeRole === 'student'
+      ) {
+        user.roles = nextRoles
+        if (user.activeRole === 'student' || !nextRoles.includes(user.activeRole)) {
+          user.activeRole = 'admin'
+        }
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
 export function getStore(): PlatformStore {
   if (globalThis.__nexusStore) {
+    if (reconcileConfiguredAdminAccounts(globalThis.__nexusStore)) {
+      persistStore()
+    }
     return globalThis.__nexusStore
   }
   try {
@@ -217,6 +244,9 @@ export function getStore(): PlatformStore {
       const parsed = JSON.parse(raw) as PlatformStore
       if (isLiveStoreValid(parsed)) {
         globalThis.__nexusStore = parsed
+        if (reconcileConfiguredAdminAccounts(globalThis.__nexusStore)) {
+          persistStore()
+        }
         return globalThis.__nexusStore
       }
     }

@@ -307,10 +307,19 @@ export function toFirestoreLiveClass(cls: LiveClass, ts: FieldValue, isCreate: b
     title: clampStr(cls.title, 180, 'Live Class'),
     description: clampStr(cls.description, 1000),
     scheduledStart: clampStr(cls.scheduledStart, 64),
+    ...(cls.scheduledEnd ? { scheduledEnd: clampStr(cls.scheduledEnd, 64) } : {}),
     durationMinutes: Math.max(5, Math.min(480, Number(cls.durationMinutes || 60))),
     status: cls.status,
     roomName: clampStr(cls.roomName, 120, cls.id),
+    ...(cls.roomUrl ? { roomUrl: clampStr(cls.roomUrl, 300) } : {}),
+    ...(cls.provider ? { provider: cls.provider } : {}),
+    ...(Array.isArray(cls.authorizedStudentIds)
+      ? { authorizedStudentIds: clampStrList(cls.authorizedStudentIds, 200, 128).map((id) => clampId(id)) }
+      : {}),
+    ...(cls.recordingPath ? { recordingPath: clampStr(cls.recordingPath, 300) } : {}),
     attendees: (cls.attendees || []).slice(0, 200),
+    ...(cls.completedAt ? { completedAt: clampStr(cls.completedAt, 64) } : {}),
+    ...(cls.cancelledAt ? { cancelledAt: clampStr(cls.cancelledAt, 64) } : {}),
     ...(isCreate ? { createdAt: ts } : {}),
     updatedAt: ts,
   }

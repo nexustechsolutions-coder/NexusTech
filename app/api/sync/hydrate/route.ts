@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isTrustedAdminIdentity } from '@/lib/auth/admin-config'
 import {
   buildSessionCookieHeader,
   getRawFirebaseToken,
@@ -203,7 +204,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (user && idToken && decodedFirebase) {
-      const isAdminEmail = decodedFirebase.email.toLowerCase() === 'nexustech8601@gmail.com'
+      const isAdminEmail = isTrustedAdminIdentity({
+        email: decodedFirebase.email,
+        uid: decodedFirebase.uid,
+        emailVerified: decodedFirebase.emailVerified,
+      })
+      if (isAdminEmail && !user.roles.includes('admin')) {
+        user.roles = Array.from(new Set([...user.roles.filter((r) => r !== 'student'), 'admin']))
+        if (user.activeRole === 'student') user.activeRole = 'admin'
+      }
       const authoritative = await fetchAuthoritativeUserDataFromFirestore({
         uid: decodedFirebase.uid,
         idToken,
@@ -241,7 +250,8 @@ export async function POST(req: NextRequest) {
       const tutorApp = getTutorApplicationForUser(user.id, user.firebaseUid)
       const isVerifiedTutor = isVerifiedTutorAccount(user)
       const hasTutorApplication = Boolean(
-        tutorApp || ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor),
+        !user.roles.includes('admin') &&
+          (tutorApp || ((user.roles.includes('tutor') || user.activeRole === 'tutor') && !isVerifiedTutor)),
       )
       const refreshedToken = signSessionToken(user.id, user.activeRole, undefined, {
         email: user.email,
@@ -272,6 +282,7 @@ export async function POST(req: NextRequest) {
       const res = NextResponse.json({
         ok: true,
         user: sanitizeUser(user),
+        isAdminEmail: isAdminUser(user),
         hasTutorApplication,
         isVerifiedTutor,
         sessionChanged,

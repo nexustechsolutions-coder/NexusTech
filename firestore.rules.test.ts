@@ -14,7 +14,7 @@ const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf8')) as {
 const dirtyDozenPayloads = [
   { name: 'Unverified Email Write', check: 'request.auth.token.email_verified == true' },
   { name: 'Self-Role Escalation on Registration', check: "incoming().roles == ['student']" },
-  { name: 'Admin Email Spoofing', check: "request.auth.token.email_verified == true && request.auth.token.email == 'nexustech8601@gmail.com'" },
+  { name: 'Admin Email Spoofing', check: "request.auth.token.email == 'nexustech8601@gmail.com'" },
   { name: 'Cross-User PII Read', check: 'match /private/{docId}' },
   { name: 'Shadow Ghost Field Injection', check: '.keys().hasOnly(' },
   { name: 'ID Poisoning Attack', check: 'isValidId(' },
@@ -62,6 +62,24 @@ test('Firestore Rules enforce all Phase 1 blueprint collections and Dirty Dozen 
   assert.ok(
     rulesSource.includes("(!('reviewerId' in data) || isValidString(data.reviewerId, 0, 128))"),
     'Missing reviewerId validation in isValidTutorApplication',
+  )
+
+  // Verify authorized administrator emails are gated by verified Firebase token email
+  assert.ok(
+    rulesSource.includes("request.auth.token.email_verified == true") &&
+      rulesSource.includes("request.auth.token.email == 'nexustech8601@gmail.com'") &&
+      rulesSource.includes("request.auth.token.email == 'lewalucas86@gmail.com'"),
+    'Missing verified email checks for authorized administrators',
+  )
+
+  // Verify LiveClass Daily.co fields are validated and bounded
+  assert.ok(
+    rulesSource.includes("(!('provider' in data) || data.provider == 'daily')"),
+    'Missing Daily.co provider check in isValidLiveClass',
+  )
+  assert.ok(
+    rulesSource.includes("(!('authorizedStudentIds' in data) || isValidStringList(data.authorizedStudentIds, 200))"),
+    'Missing bounded authorizedStudentIds check in isValidLiveClass',
   )
 })
 

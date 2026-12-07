@@ -21,7 +21,14 @@ export default async function StudentDashboardPage() {
   const activeCourseIds = new Set(activeEnrollments.map((e) => e.courseId))
 
   const upcomingClasses = store.liveClasses
-    .filter((c) => activeCourseIds.has(c.courseId) && (c.status === 'scheduled' || c.status === 'live'))
+    .filter((c) => {
+      if (!activeCourseIds.has(c.courseId)) return false
+      if (c.status !== 'scheduled' && c.status !== 'live') return false
+      if (Array.isArray(c.authorizedStudentIds) && c.authorizedStudentIds.length > 0) {
+        return c.authorizedStudentIds.some((id) => userIds.has(id))
+      }
+      return true
+    })
     .slice(0, 4)
 
   const announcements = store.announcements

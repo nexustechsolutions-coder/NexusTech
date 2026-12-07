@@ -130,7 +130,7 @@ export async function fetchPublicCatalogFromFirestoreRest(): Promise<Record<stri
       where: eqFilter('isHidden', false),
       limit: 100,
     }),
-    getFirestoreDocument('platformSettings/global'),
+    getFirestoreDocument('settings/platform'),
   ])
 
   if (!courses.length && !tutorProfiles.length && !tutorReviews.length && !settingsDoc) {
@@ -157,7 +157,7 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
   const [adminMarker, userPublic, userPrivate, tutorProfile] = await Promise.all([
     emailVerified ? getFirestoreDocument(`admins/${uid}`, idToken) : Promise.resolve(null),
     getFirestoreDocument(`users/${uid}`, idToken),
-    getFirestoreDocument(`users/${uid}/private/profile`, idToken),
+    getFirestoreDocument(`users/${uid}/private/info`, idToken),
     getFirestoreDocument(`tutorProfiles/${uid}`, idToken),
   ])
 
@@ -195,7 +195,7 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
       runFirestoreQuery({ from: [{ collectionId: 'certificates' }], limit: 200 }, idToken),
       runFirestoreQuery({ from: [{ collectionId: 'complaints' }], limit: 100 }, idToken),
       runFirestoreQuery({ from: [{ collectionId: 'tutorReviews' }], limit: 100 }, idToken),
-      getFirestoreDocument('platformSettings/global', idToken),
+      getFirestoreDocument('settings/platform', idToken),
     ])
 
     return {
@@ -230,6 +230,9 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
     enrollments,
     payments,
     tutorEarnings,
+    liveClassesByTutor,
+    liveClassesScheduled,
+    liveClassesLive,
     assessmentAttempts,
     certificates,
   ] = await Promise.all([
@@ -262,6 +265,18 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
       idToken,
     ),
     runFirestoreQuery(
+      { from: [{ collectionId: 'liveClasses' }], where: eqFilter('tutorId', uid), limit: 100 },
+      idToken,
+    ),
+    runFirestoreQuery(
+      { from: [{ collectionId: 'liveClasses' }], where: eqFilter('status', 'scheduled'), limit: 100 },
+      idToken,
+    ),
+    runFirestoreQuery(
+      { from: [{ collectionId: 'liveClasses' }], where: eqFilter('status', 'live'), limit: 50 },
+      idToken,
+    ),
+    runFirestoreQuery(
       { from: [{ collectionId: 'assessmentAttempts' }], where: eqFilter('studentId', uid), limit: 100 },
       idToken,
     ),
@@ -275,6 +290,10 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
   for (const c of [...publishedCourses, ...ownCourses]) {
     if (typeof c.id === 'string') courseMap.set(c.id, c)
   }
+  const liveClassMap = new Map<string, Record<string, unknown>>()
+  for (const lc of [...liveClassesByTutor, ...liveClassesScheduled, ...liveClassesLive]) {
+    if (typeof lc.id === 'string') liveClassMap.set(lc.id, lc)
+  }
 
   const hasAny =
     Boolean(userPublic) ||
@@ -285,6 +304,7 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
     enrollments.length > 0 ||
     payments.length > 0 ||
     tutorEarnings.length > 0 ||
+    liveClassMap.size > 0 ||
     courseMap.size > 0
 
   if (!hasAny) return null
@@ -301,6 +321,7 @@ export async function fetchAuthoritativeUserDataFromFirestore(params: {
       enrollments,
       payments,
       tutorEarnings,
+      liveClasses: Array.from(liveClassMap.values()),
       assessmentAttempts,
       certificates,
     },

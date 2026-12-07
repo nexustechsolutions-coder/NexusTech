@@ -4,6 +4,8 @@ import { getAuthenticatedUser, getUserIdsSet } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
 import { getStore } from '@/lib/server/store'
 
+export const dynamic = 'force-dynamic'
+
 export default async function StudentClassesPage() {
   const user = await getAuthenticatedUser()
   if (!user) redirect('/login')
@@ -15,7 +17,13 @@ export default async function StudentClassesPage() {
   )
 
   const classes = store.liveClasses
-    .filter((cls) => activeCourseIds.has(cls.courseId))
+    .filter((cls) => {
+      if (!activeCourseIds.has(cls.courseId)) return false
+      if (Array.isArray(cls.authorizedStudentIds) && cls.authorizedStudentIds.length > 0) {
+        return cls.authorizedStudentIds.some((id) => userIds.has(id))
+      }
+      return true
+    })
     .map((cls) => {
       const course = store.courses.find((c) => c.id === cls.courseId)
       const tutor = store.tutorProfiles.find((t) => t.userId === cls.tutorId)

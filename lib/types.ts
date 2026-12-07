@@ -329,9 +329,13 @@ export interface LiveClass {
   title: string
   description: string
   scheduledStart: string
+  scheduledEnd?: string
   durationMinutes: number
   status: LiveClassStatus
   roomName: string
+  roomUrl?: string
+  provider?: 'daily'
+  authorizedStudentIds?: string[]
   recordingPath?: string
   attendees: {
     studentId: string
@@ -340,6 +344,9 @@ export interface LiveClass {
     joinedAt?: string
     durationMinutes: number
   }[]
+  completedAt?: string
+  cancelledAt?: string
+  updatedAt?: string
   createdAt: string
 }
 

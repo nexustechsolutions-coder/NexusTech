@@ -33,7 +33,10 @@ service cloud.firestore {
 
     // Email-verified admin check without DB reads (safe for allow list)
     function isAdminEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == 'nexustech8601@gmail.com';
+      return isSignedIn() && request.auth.token.email_verified == true && (
+        request.auth.token.email == 'nexustech8601@gmail.com' ||
+        request.auth.token.email == 'lewalucas86@gmail.com'
+      );
     }
 
     // Full admin check for single-document get and write operations
@@ -340,7 +343,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'courseId', 'tutorId', 'title', 'description', 'scheduledStart',
-          'durationMinutes', 'status', 'roomName', 'attendees', 'createdAt', 'updatedAt'
+          'scheduledEnd', 'durationMinutes', 'status', 'roomName', 'roomUrl', 'provider',
+          'authorizedStudentIds', 'recordingPath', 'attendees', 'completedAt', 'cancelledAt',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.courseId) &&
@@ -348,9 +353,16 @@ service cloud.firestore {
         isValidString(data.title, 1, 180) &&
         isValidString(data.description, 0, 1000) &&
         isValidString(data.scheduledStart, 4, 64) &&
+        (!('scheduledEnd' in data) || isValidString(data.scheduledEnd, 4, 64)) &&
         data.durationMinutes is number && data.durationMinutes >= 5 && data.durationMinutes <= 480 &&
         data.status in ['scheduled', 'live', 'completed', 'postponed', 'cancelled'] &&
         isValidString(data.roomName, 1, 120) &&
+        (!('roomUrl' in data) || isValidString(data.roomUrl, 8, 300)) &&
+        (!('provider' in data) || data.provider == 'daily') &&
+        (!('authorizedStudentIds' in data) || isValidStringList(data.authorizedStudentIds, 200)) &&
+        (!('recordingPath' in data) || isValidString(data.recordingPath, 0, 300)) &&
+        (!('completedAt' in data) || isValidString(data.completedAt, 0, 64)) &&
+        (!('cancelledAt' in data) || isValidString(data.cancelledAt, 0, 64)) &&
         data.attendees is list && data.attendees.size() <= 200 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -852,7 +864,11 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (existing().tutorId == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'scheduledStart', 'durationMinutes', 'status', 'attendees', 'updatedAt']))
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'title', 'description', 'scheduledStart', 'scheduledEnd', 'durationMinutes',
+             'status', 'authorizedStudentIds', 'recordingPath', 'attendees',
+             'completedAt', 'cancelledAt', 'updatedAt'
+           ]))
         );
       allow delete: if isAdmin() && isValidId(classId);
     }

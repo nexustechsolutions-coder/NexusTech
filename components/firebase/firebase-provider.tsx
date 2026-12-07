@@ -15,6 +15,7 @@ import {
   verifyPasswordResetCode,
   type User as FirebaseUser,
 } from 'firebase/auth'
+import { isConfiguredAdminEmail } from '@/lib/auth/admin-config'
 import { auth, googleProvider, testConnection } from '@/lib/firebase/client'
 import type { UserPrivateOnboardingHints } from '@/lib/firebase/mappers'
 import {
@@ -367,7 +368,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
     const snapshot = (await exportRes.json()) as SyncExportPayload
     const isAdminUser =
-      fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com' ||
+      (fbUser.emailVerified && isConfiguredAdminEmail(fbUser.email)) ||
       snapshot.currentUser.roles.includes('admin')
     await syncExportedSnapshotToFirestore(snapshot, fbUser.uid, isAdminUser)
   }, [])
@@ -407,7 +408,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         const idToken = await fbUser.getIdToken()
         lastSyncedTokenRef.current = idToken
 
-        const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
+        const isAdminEmail = isConfiguredAdminEmail(fbUser.email) && fbUser.emailVerified === true
         const isEmailVerified = fbUser.emailVerified === true
         const pendingProfile = pendingOverride ?? getPendingProfile(fbUser.uid)
 
@@ -717,7 +718,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }): Promise<(User & { isVerifiedTutor?: boolean; hasTutorApplication?: boolean }) | null> => {
       const fbUser = auth.currentUser
       if (!fbUser || !fbUser.emailVerified) return null
-      const isAdminEmail = fbUser.email?.toLowerCase() === 'nexustech8601@gmail.com'
+      const isAdminEmail = isConfiguredAdminEmail(fbUser.email) && fbUser.emailVerified === true
       const idToken = await fbUser.getIdToken()
       const hydrateRes = await fetch('/api/sync/hydrate', {
         method: 'POST',
@@ -747,7 +748,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           }
           setResolvedSession({
             user: hydrateJson.user,
-            isAdminEmail,
+            isAdminEmail: isAdminEmail || hydrateJson.user.roles.includes('admin'),
             hasTutorApplication: Boolean(hydrateJson.hasTutorApplication),
             isVerifiedTutor: Boolean(hydrateJson.isVerifiedTutor),
             sessionChanged,
@@ -768,7 +769,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       setProfileError(null)
       try {
         const cred = await signInWithPopup(auth, googleProvider)
-        const isAdminEmail = cred.user.email?.toLowerCase() === 'nexustech8601@gmail.com'
+        const isAdminEmail = isConfiguredAdminEmail(cred.user.email) && cred.user.emailVerified === true
 
         if (!isAdminEmail && (intendedRole === 'student' || intendedRole === 'tutor')) {
           const existing = await checkExistingFirebaseAccountRole(

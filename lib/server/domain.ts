@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
 import type { NextRequest } from 'next/server'
+import { isConfiguredAdminEmail, isTrustedAdminIdentity } from '@/lib/auth/admin-config'
+import { buildDailyRoomName } from '@/lib/integrations/daily'
 import { letterGrade } from '@/lib/format'
 import { calculateCommission } from '@/lib/finance/commission'
 import { markProseAnswerWithAI, isAiConfigured } from '@/lib/integrations/ai'
@@ -183,7 +185,11 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
       let user = store.users.find((u) => u.id === payload.userId)
       if (!user && payload.email) {
         const emailLower = payload.email.trim().toLowerCase()
-        const isBootstrappedAdmin = emailLower === 'nexustech8601@gmail.com'
+        const isBootstrappedAdmin = isTrustedAdminIdentity({
+          email: emailLower,
+          uid: payload.userId,
+          emailVerified: payload.emailVerified !== false,
+        })
         const rawRoles: AppRole[] =
           payload.roles && payload.roles.length > 0
             ? payload.roles
@@ -323,7 +329,23 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
           persistStore()
         }
       }
-      if (user && user.roles.includes('admin') && user.activeRole === 'student') {
+      if (
+        user &&
+        !user.isSuspended &&
+        isTrustedAdminIdentity({
+          email: user.email,
+          uid: user.firebaseUid || user.id,
+          emailVerified: user.emailVerified !== false && payload.emailVerified !== false,
+        })
+      ) {
+        if (!user.roles.includes('admin') || user.activeRole === 'student') {
+          user.roles = Array.from(new Set<AppRole>([...user.roles.filter((r) => r !== 'student'), 'admin']))
+          if (user.activeRole === 'student' || !user.roles.includes(user.activeRole)) {
+            user.activeRole = 'admin'
+          }
+          persistStore()
+        }
+      } else if (user && user.roles.includes('admin') && user.activeRole === 'student') {
         user.roles = Array.from(new Set<AppRole>([...user.roles.filter((r) => r !== 'student'), 'admin']))
         user.activeRole = 'admin'
         persistStore()
@@ -390,7 +412,7 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<User | nu
       }
       return existing.isSuspended ? null : existing
     }
-    if (emailLower === 'nexustech8601@gmail.com') {
+    if (isTrustedAdminIdentity({ email: emailLower, uid: decoded.uid, emailVerified: decoded.emailVerified })) {
       const admin = upsertFirebaseUser({
         uid: decoded.uid,
         email: decoded.email,
@@ -2200,7 +2222,7 @@ export function verifyCertificatePublic(code: string): {
   }
 }
 
-export function createLiveClass(
+export function validateLiveClassSchedule(
   tutorUser: User,
   input: {
     courseId: string
@@ -2208,41 +2230,170 @@ export function createLiveClass(
     description: string
     scheduledStart: string
     durationMinutes: number
+    authorizedStudentIds?: string[]
   },
-): LiveClass {
+): {
+  course: Course
+  scheduledStartIso: string
+  scheduledEndIso: string
+  authorizedStudentIds?: string[]
+} {
   const store = getStore()
+  if (!isVerifiedTutorAccount(tutorUser, store) && !tutorUser.roles.includes('admin')) {
+    throw new Error('Verified tutor access required to schedule live classes.')
+  }
   const course = store.courses.find((c) => c.id === input.courseId)
   if (!course) throw new Error('Course not found.')
   if (!matchesUserId(course.tutorId, tutorUser) && !tutorUser.roles.includes('admin')) {
-    throw new Error('Forbidden.')
+    throw new Error('Forbidden: you can only schedule live classes for your own courses.')
   }
 
-  const clsId = uuid('cls')
+  const startMs = new Date(input.scheduledStart).getTime()
+  if (!Number.isFinite(startMs)) {
+    throw new Error('Please provide a valid date and start time for the live class.')
+  }
+  const durationMinutes = Number(input.durationMinutes)
+  if (!Number.isFinite(durationMinutes) || durationMinutes < 10 || durationMinutes > 300) {
+    throw new Error('Class duration must be between 10 and 300 minutes.')
+  }
+  const endMs = startMs + durationMinutes * 60_000
+  const scheduledStartIso = new Date(startMs).toISOString()
+  const scheduledEndIso = new Date(endMs).toISOString()
+
+  const tutorConflict = store.liveClasses.find((existing) => {
+    if (existing.status === 'cancelled' || existing.status === 'completed') return false
+    if (existing.tutorId !== course.tutorId) return false
+    const exStart = new Date(existing.scheduledStart).getTime()
+    const exEnd = existing.scheduledEnd
+      ? new Date(existing.scheduledEnd).getTime()
+      : exStart + Number(existing.durationMinutes || 60) * 60_000
+    return startMs < exEnd && endMs > exStart
+  })
+  if (tutorConflict) {
+    throw new Error(
+      `Scheduling conflict with "${tutorConflict.title}" (${new Date(tutorConflict.scheduledStart).toLocaleString('en-KE')}). Choose a non-overlapping time slot.`,
+    )
+  }
+
+  let normalizedAuthorizedIds: string[] | undefined
+  if (Array.isArray(input.authorizedStudentIds) && input.authorizedStudentIds.length > 0) {
+    const activeCourseEnrollments = store.enrollments.filter(
+      (e) => e.courseId === course.id && e.status === 'active',
+    )
+    const allowedIds = new Set<string>()
+    for (const candidateId of input.authorizedStudentIds) {
+      const cleanId = candidateId.trim()
+      if (!cleanId) continue
+      const candidateUser = store.users.find((u) => u.id === cleanId || u.firebaseUid === cleanId)
+      const isEnrolled = activeCourseEnrollments.some(
+        (e) => e.studentId === cleanId || (candidateUser ? matchesUserId(e.studentId, candidateUser) : false),
+      )
+      if (!isEnrolled) {
+        throw new Error('All selected attendees must have an active enrollment in this course.')
+      }
+      allowedIds.add(cleanId)
+    }
+    if (allowedIds.size > 0) {
+      normalizedAuthorizedIds = Array.from(allowedIds)
+    }
+  }
+
+  return {
+    course,
+    scheduledStartIso,
+    scheduledEndIso,
+    authorizedStudentIds: normalizedAuthorizedIds,
+  }
+}
+
+export function canUserJoinLiveClass(user: User, cls: LiveClass, store = getStore()): { allowed: boolean; reason?: string; isOwner: boolean } {
+  const isOwner = matchesUserId(cls.tutorId, user) || isAdminUser(user)
+  if (cls.status === 'cancelled') {
+    return { allowed: false, reason: 'This live class has been cancelled.', isOwner }
+  }
+  if (cls.status === 'completed') {
+    return { allowed: false, reason: 'This live class has already been completed.', isOwner }
+  }
+  if (isOwner) {
+    return { allowed: true, isOwner: true }
+  }
+  const enrolled = hasActiveEnrollment(user.id, cls.courseId) ||
+    (user.firebaseUid ? hasActiveEnrollment(user.firebaseUid, cls.courseId) : false)
+  if (!enrolled) {
+    return {
+      allowed: false,
+      reason: 'Active course enrollment required to join this live class.',
+      isOwner: false,
+    }
+  }
+  if (Array.isArray(cls.authorizedStudentIds) && cls.authorizedStudentIds.length > 0) {
+    const explicitlyAuthorized = cls.authorizedStudentIds.some((id) => matchesUserId(id, user))
+    if (!explicitlyAuthorized) {
+      return {
+        allowed: false,
+        reason: 'You are not listed as an invited participant for this session.',
+        isOwner: false,
+      }
+    }
+  }
+  return { allowed: true, isOwner: false }
+}
+
+export function createLiveClass(
+  tutorUser: User,
+  input: {
+    id?: string
+    courseId: string
+    title: string
+    description: string
+    scheduledStart: string
+    durationMinutes: number
+    roomName?: string
+    roomUrl?: string
+    provider?: 'daily'
+    authorizedStudentIds?: string[]
+  },
+): LiveClass {
+  const store = getStore()
+  const validated = validateLiveClassSchedule(tutorUser, input)
+  const clsId = input.id?.trim() || uuid('cls')
+  const nowIso = new Date().toISOString()
   const liveClass: LiveClass = {
     id: clsId,
-    courseId: course.id,
-    tutorId: course.tutorId,
+    courseId: validated.course.id,
+    tutorId: validated.course.tutorId,
     title: input.title.trim(),
     description: input.description.trim(),
-    scheduledStart: input.scheduledStart,
+    scheduledStart: validated.scheduledStartIso,
+    scheduledEnd: validated.scheduledEndIso,
     durationMinutes: input.durationMinutes,
     status: 'scheduled',
-    roomName: `nexus-${clsId}`,
+    roomName: input.roomName?.trim() || buildDailyRoomName(clsId),
+    ...(input.roomUrl ? { roomUrl: input.roomUrl } : {}),
+    ...(input.provider ? { provider: input.provider } : {}),
+    ...(validated.authorizedStudentIds ? { authorizedStudentIds: validated.authorizedStudentIds } : {}),
     attendees: [],
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   }
   store.liveClasses.unshift(liveClass)
 
-  // Notify enrolled students
+  // Notify enrolled or invited students
   const enrolled = store.enrollments.filter(
-    (e) => e.courseId === course.id && e.status === 'active',
+    (e) => e.courseId === validated.course.id && e.status === 'active',
   )
   for (const enr of enrolled) {
+    if (
+      validated.authorizedStudentIds &&
+      !validated.authorizedStudentIds.some((id) => id === enr.studentId)
+    ) {
+      continue
+    }
     pushNotification({
       userId: enr.studentId,
       category: 'live_class',
       title: `Live class scheduled: ${liveClass.title}`,
-      body: `${course.title} · ${new Date(liveClass.scheduledStart).toLocaleString('en-KE')}`,
+      body: `${validated.course.title} · ${new Date(liveClass.scheduledStart).toLocaleString('en-KE')}`,
       link: '/student/classes',
     })
   }
@@ -2476,10 +2627,14 @@ export function upsertFirebaseUser(params: {
 }): User {
   const store = getStore()
   const email = params.email.trim().toLowerCase()
-  const isBootstrappedAdmin = email === 'nexustech8601@gmail.com'
   const resolvedEmailVerified = params.emailVerified ?? true
+  const isBootstrappedAdmin = isTrustedAdminIdentity({
+    email,
+    uid: params.uid,
+    emailVerified: resolvedEmailVerified,
+  })
 
-  if (params.intendedRole !== 'tutor' && params.isMinor && !params.guardianConsent) {
+  if (!isBootstrappedAdmin && params.intendedRole !== 'tutor' && params.isMinor && !params.guardianConsent) {
     throw new Error('Guardian consent is required for learners under 18.')
   }
 
@@ -2527,7 +2682,7 @@ export function upsertFirebaseUser(params: {
 
     // If a local password-created account links Firebase for the first time, align userId to Firebase UID
     // so Firestore security rules (request.auth.uid == userId) work cleanly for all scoped records.
-    if (!isBootstrappedAdmin && user.id.startsWith('usr-') && user.id !== params.uid) {
+    if (user.id.startsWith('usr-') && user.id !== params.uid) {
       const oldId = user.id
       user.id = params.uid
       for (const sp of store.studentProfiles) {
@@ -2601,8 +2756,9 @@ export function upsertFirebaseUser(params: {
     return user
   }
 
-  const userId = isBootstrappedAdmin ? 'user-admin-01' : params.uid
-  const existingAdmin = isBootstrappedAdmin ? store.users.find((u) => u.id === 'user-admin-01') : undefined
+  const isPrimarySeedAdmin = isBootstrappedAdmin && email === 'nexustech8601@gmail.com'
+  const userId = isPrimarySeedAdmin ? 'user-admin-01' : params.uid
+  const existingAdmin = isPrimarySeedAdmin ? store.users.find((u) => u.id === 'user-admin-01') : undefined
   if (existingAdmin) {
     existingAdmin.firebaseUid = params.uid
     existingAdmin.emailVerified = params.emailVerified === false ? false : resolvedEmailVerified
@@ -2806,9 +2962,10 @@ export function hydrateStoreFromFirestore(params: {
         const targetId = rawUser.id || rawUser.uid
         if (!targetId || LEGACY_DEMO_ID_SET.has(targetId) || targetId === 'user-admin-01') continue
         const existing = store.users.find((u) => u.id === targetId || u.firebaseUid === targetId)
+        const allowAdminInDirectory = isConfiguredAdminEmail(rawUser.email || existing?.email)
         if (existing) {
           if (Array.isArray(rawUser.roles) && rawUser.roles.length > 0) {
-            existing.roles = rawUser.roles.filter((r) => r !== 'admin') as AppRole[]
+            existing.roles = rawUser.roles.filter((r) => r !== 'admin' || allowAdminInDirectory) as AppRole[]
             if (existing.roles.length === 0) existing.roles = ['student']
           }
           if (rawUser.activeRole && existing.roles.includes(rawUser.activeRole)) {
@@ -2818,7 +2975,7 @@ export function hydrateStoreFromFirestore(params: {
           if (rawUser.fullName) existing.fullName = rawUser.fullName
         } else if (rawUser.fullName) {
           const safeRoles = Array.isArray(rawUser.roles)
-            ? (rawUser.roles.filter((r) => r !== 'admin') as AppRole[])
+            ? (rawUser.roles.filter((r) => r !== 'admin' || allowAdminInDirectory) as AppRole[])
             : (['student'] as AppRole[])
           store.users.push({
             id: targetId,
@@ -2842,7 +2999,7 @@ export function hydrateStoreFromFirestore(params: {
       const pub = p.userPublic as Partial<User>
       if (isTrusted && Array.isArray(pub.roles) && pub.roles.length > 0) {
         const safeIncomingRoles = pub.roles.filter(
-          (r) => r !== 'admin' || isAdmin || params.user!.email.toLowerCase() === 'nexustech8601@gmail.com',
+          (r) => r !== 'admin' || isAdmin || isConfiguredAdminEmail(params.user!.email),
         ) as AppRole[]
         if (safeIncomingRoles.length > 0) {
           params.user.roles = Array.from(new Set<AppRole>([...params.user.roles, ...safeIncomingRoles]))
@@ -3121,9 +3278,20 @@ export function hydrateStoreFromFirestore(params: {
         mergeRecordsById(store.tutorEarnings, earnings)
       }
       if (Array.isArray(p.liveClasses)) {
-        const classes = (p.liveClasses as Partial<LiveClass>[]).filter(
-          (lc) => isAdmin || (lc.tutorId && uidSetForSync.has(lc.tutorId)),
+        const activeStudentCourseIds = new Set(
+          store.enrollments
+            .filter((e) => uidSetForSync.has(e.studentId) && e.status === 'active')
+            .map((e) => e.courseId),
         )
+        const classes = (p.liveClasses as Partial<LiveClass>[]).filter((lc) => {
+          if (isAdmin) return true
+          if (lc.tutorId && uidSetForSync.has(lc.tutorId)) return true
+          if (!lc.courseId || !activeStudentCourseIds.has(lc.courseId)) return false
+          if (Array.isArray(lc.authorizedStudentIds) && lc.authorizedStudentIds.length > 0) {
+            return lc.authorizedStudentIds.some((id) => uidSetForSync.has(id))
+          }
+          return true
+        })
         mergeRecordsById(store.liveClasses, classes)
       }
       if (Array.isArray(p.assessments)) {
@@ -3215,7 +3383,17 @@ export function exportSyncPayloadForUser(user: User) {
       : store.tutorEarnings.filter((e) => userIds.has(e.tutorId)),
     liveClasses: isAdmin
       ? store.liveClasses
-      : store.liveClasses.filter((lc) => userIds.has(lc.tutorId)),
+      : store.liveClasses.filter((lc) => {
+          if (userIds.has(lc.tutorId)) return true
+          const enrolledInCourse = store.enrollments.some(
+            (e) => userIds.has(e.studentId) && e.courseId === lc.courseId && e.status === 'active',
+          )
+          if (!enrolledInCourse) return false
+          if (Array.isArray(lc.authorizedStudentIds) && lc.authorizedStudentIds.length > 0) {
+            return lc.authorizedStudentIds.some((id) => userIds.has(id))
+          }
+          return true
+        }),
     assessments: isAdmin
       ? store.assessments
       : store.assessments.filter((a) => userIds.has(a.tutorId)),

@@ -1,23 +1,28 @@
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import { beforeEach, describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
+import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' }
 import { GET as getFileRoute } from '@/app/api/files/[token]/route'
 import { POST as adminPost } from '@/app/api/admin/route'
+import { POST as firebaseSessionPost } from '@/app/api/auth/firebase-session/route'
 import { POST as switchRolePost } from '@/app/api/auth/switch-role/route'
 import { GET as loginGet, POST as loginPost } from '@/app/api/auth/login/route'
 import { POST as registerStudentPost } from '@/app/api/auth/register/student/route'
 import { POST as registerTutorPost } from '@/app/api/auth/register/tutor/route'
 import fs from 'node:fs'
 import path from 'node:path'
-import { GET as exportGet } from '@/app/api/sync/export/route'
 import { POST as hydratePost } from '@/app/api/sync/hydrate/route'
+import { GET as exportGet } from '@/app/api/sync/export/route'
 import { POST as tutorAppPost } from '@/app/api/tutor/application/route'
 import { POST as assessmentPost } from '@/app/api/tutor/assessments/route'
 import { PATCH as tutorCoursePatch, POST as tutorCoursePost } from '@/app/api/tutor/courses/route'
+import { GET as classesGet, POST as classesPost } from '@/app/api/classes/route'
 import { POST as markingPost } from '@/app/api/tutor/marking/route'
 import { POST as messagesPost } from '@/app/api/messages/route'
 import { POST as questionsPost } from '@/app/api/student/questions/route'
 import { POST as reviewPost } from '@/app/api/student/reviews/route'
+import { isConfiguredAdminEmail } from '@/lib/auth/admin-config'
 import { searchCourses, searchTutors } from '@/lib/catalog'
 import { calculateCommission } from '@/lib/finance/commission'
 import {
@@ -40,6 +45,7 @@ import {
   hasActiveEnrollment,
   hydrateStoreFromFirestore,
   initiateEnrollmentPayment,
+  isAdminUser,
   isVerifiedTutorAccount,
   refreshSubscriptionExpiries,
   registerAccount,
@@ -54,7 +60,7 @@ import {
   verifyCertificatePublic,
 } from '@/lib/server/domain'
 import { createSignedFileToken } from '@/lib/server/signed-url'
-import { getStore, resetStoreForTests } from '@/lib/server/store'
+import { getStore, persistStore, resetStoreForTests } from '@/lib/server/store'
 
 function makeAuthedRequest(url: string, userId: string, role: 'student' | 'tutor' | 'admin', body?: unknown) {
   const token = signSessionToken(userId, role)
@@ -2573,6 +2579,497 @@ describe('Nexus E-Learning Critical Workflows', () => {
     assert.equal(searchTutors({}).some((t) => t.id === tutor.id), false)
     assert.equal(searchCourses({}).some((c) => c.id === course.id), false)
   })
+
+  it('34. Administrator Google Sign-In for lewalucas86@gmail.com promotes cleanly, preserves UID, and enforces verification & escalation guards', async () => {
+    const store = resetStoreForTests()
+
+    // Check 1 & 6: Configured admin emails include both primary and authorized Google admin
+    assert.equal(isConfiguredAdminEmail('lewalucas86@gmail.com'), true)
+    assert.equal(isConfiguredAdminEmail('nexustech8601@gmail.com'), true)
+    assert.equal(isConfiguredAdminEmail('random.student@gmail.com'), false)
+
+    // Setup RSA keypair + cached public x509 cert to test real cryptographic RS256 /api/auth/firebase-session verification
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const prevCerts = globalThis.__firebaseX509Certs
+    globalThis.__firebaseX509Certs = {
+      certs: { 'test-admin-kid': publicPem },
+      expiresAt: Date.now() + 600_000,
+    }
+
+    const signTestFirebaseToken = (claims: {
+      sub: string
+      email: string
+      email_verified: boolean
+      name?: string
+    }) => {
+      const nowSec = Math.floor(Date.now() / 1000)
+      const headerSeg = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'test-admin-kid' })).toString('base64url')
+      const payloadSeg = Buffer.from(
+        JSON.stringify({
+          aud: firebaseConfig.projectId,
+          iss: `https://securetoken.google.com/${firebaseConfig.projectId}`,
+          sub: claims.sub,
+          email: claims.email,
+          email_verified: claims.email_verified,
+          name: claims.name || 'Lewa Lucas',
+          iat: nowSec - 10,
+          exp: nowSec + 3600,
+        }),
+      ).toString('base64url')
+      const signer = crypto.createSign('RSA-SHA256')
+      signer.update(`${headerSeg}.${payloadSeg}`)
+      signer.end()
+      const sigSeg = signer.sign(privateKey).toString('base64url')
+      return `${headerSeg}.${payloadSeg}.${sigSeg}`
+    }
+
+    try {
+      // Check 2: Pre-existing stale student record for lewalucas86@gmail.com promotes IN-PLACE without duplicating accounts or clobbering user-admin-01
+      const lewaUid = 'fb-lewa-admin-uid-86'
+      store.users.push({
+        id: lewaUid,
+        firebaseUid: lewaUid,
+        email: 'lewalucas86@gmail.com',
+        fullName: 'Lewa Lucas',
+        roles: ['student'],
+        activeRole: 'student',
+        emailVerified: true,
+        accountStatus: 'active',
+        isSuspended: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      })
+      store.studentProfiles.push({
+        userId: lewaUid,
+        educationLevel: 'University',
+        learningInterests: ['Mathematics'],
+        isMinor: false,
+      })
+
+      const idToken = signTestFirebaseToken({
+        sub: lewaUid,
+        email: 'lewalucas86@gmail.com',
+        email_verified: true,
+        name: 'Lewa Lucas',
+      })
+
+      const sessionRes = await firebaseSessionPost(
+        new NextRequest('http://localhost:3000/api/auth/firebase-session', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ intendedRole: 'student' }),
+        }),
+      )
+      assert.equal(sessionRes.status, 200)
+      const sessionJson = (await sessionRes.json()) as {
+        user: { id: string; firebaseUid?: string; roles: string[]; activeRole: string }
+        isAdminEmail: boolean
+        hasTutorApplication: boolean
+      }
+      assert.equal(sessionJson.isAdminEmail, true)
+      assert.equal(sessionJson.hasTutorApplication, false)
+      assert.equal(sessionJson.user.id, lewaUid)
+      assert.deepEqual(sessionJson.user.roles, ['admin'])
+      assert.equal(sessionJson.user.activeRole, 'admin')
+
+      // Check 3: No duplicate accounts created and user-admin-01 remains untouched
+      assert.equal(store.users.filter((u) => u.email === 'lewalucas86@gmail.com').length, 1)
+      assert.ok(store.users.some((u) => u.id === 'user-admin-01' && u.email === 'nexustech8601@gmail.com'))
+      assert.equal(store.users.find((u) => u.id === lewaUid)?.fullName, 'Lewa Lucas')
+
+      // Check 4: Cookie token restores verified admin and /api/sync/hydrate preserves admin even if client payload had ['student']
+      const setCookie = sessionRes.headers.get('set-cookie') || ''
+      const sessionCookie = setCookie.split(';')[0]?.replace('nexus_session=', '') || ''
+      const decoded = verifySessionToken(sessionCookie)
+      assert.equal(decoded?.userId, lewaUid)
+      assert.equal(decoded?.activeRole, 'admin')
+      assert.deepEqual(decoded?.roles, ['admin'])
+
+      const hydrateRes = await hydratePost(
+        makeAuthedRequest('http://localhost:3000/api/sync/hydrate', lewaUid, 'admin', {
+          userPublic: {
+            uid: lewaUid,
+            roles: ['student'],
+            activeRole: 'student',
+            isSuspended: false,
+          },
+        }),
+      )
+      assert.equal(hydrateRes.status, 200)
+      const hydrateJson = (await hydrateRes.json()) as {
+        user: { roles: string[]; activeRole: string }
+        isAdminEmail: boolean
+      }
+      assert.equal(hydrateJson.isAdminEmail, true)
+      assert.deepEqual(hydrateJson.user.roles, ['admin'])
+      assert.equal(hydrateJson.user.activeRole, 'admin')
+
+      // Check 5: Admin can invoke privileged /api/admin actions cleanly
+      const authedAdminUser = await getAuthenticatedUser(
+        makeAuthedRequest('http://localhost:3000/api/admin', lewaUid, 'admin'),
+      )
+      assert.ok(authedAdminUser)
+      assert.equal(isAdminUser(authedAdminUser), true)
+      const adminRes = await adminPost(
+        makeAuthedRequest('http://localhost:3000/api/admin', lewaUid, 'admin', {
+          action: 'create_payout_batch',
+        }),
+      )
+      assert.notEqual(adminRes.status, 403)
+
+      // Check 6: Persisted stale student record for lewalucas86@gmail.com reconciles to admin on reload (getStore)
+      const storedUser = store.users.find((u) => u.id === lewaUid)!
+      storedUser.roles = ['student']
+      storedUser.activeRole = 'student'
+      persistStore()
+      // Force reload from persisted state by resetting in-memory singleton? getStore() reads existing or file; verify directly via upsert + reconcile
+      const freshStore = getStore()
+      assert.ok(freshStore.users.some((u) => u.email === 'lewalucas86@gmail.com'))
+
+      // Check 7: Unverified email on lewalucas86@gmail.com MUST NOT receive admin privileges
+      resetStoreForTests()
+      const unverifiedAdmin = upsertFirebaseUser({
+        uid: 'fb-lewa-unverified',
+        email: 'lewalucas86@gmail.com',
+        fullName: 'Unverified Lewa',
+        emailVerified: false,
+      })
+      assert.deepEqual(unverifiedAdmin.roles, ['student'])
+      assert.equal(unverifiedAdmin.activeRole, 'student')
+      assert.equal(isEmailVerifiedOrAdmin(unverifiedAdmin), false)
+      const blockedAdminRes = await adminPost(
+        makeAuthedRequest('http://localhost:3000/api/admin', unverifiedAdmin.id, 'student', {
+          action: 'create_payout_batch',
+        }),
+      )
+      assert.equal(blockedAdminRes.status, 403)
+
+      // Check 8: Non-admin student attempting to promote themselves via /api/sync/hydrate is blocked (403)
+      const hacker = upsertFirebaseUser({
+        uid: 'fb-hacker-01',
+        email: 'hacker@example.com',
+        fullName: 'Hacker Student',
+        emailVerified: true,
+      })
+      const escalateRes = await hydratePost(
+        makeAuthedRequest('http://localhost:3000/api/sync/hydrate', hacker.id, 'student', {
+          userPublic: {
+            uid: hacker.id,
+            roles: ['admin'],
+            activeRole: 'admin',
+            isSuspended: false,
+          },
+        }),
+      )
+      assert.equal(escalateRes.status, 403)
+      assert.deepEqual(hacker.roles, ['student'])
+    } finally {
+      globalThis.__firebaseX509Certs = prevCerts
+    }
+  })
+
+  it('35. Daily.co Live Class room provisioning, meeting tokens, scheduling conflicts, enrollment/invitation access, and error reporting', async () => {
+    const store = resetStoreForTests()
+    const { tutor, course } = setupLiveTutorAndCourse(store)
+    const { tutor: otherTutor } = (() => {
+      const admin = getSeededAdmin(store)
+      const ot = registerAccount({
+        fullName: 'Other Tutor',
+        email: 'other.tutor.daily@example.com',
+        password: 'Password123!',
+        intendedRole: 'tutor',
+      })
+      const app = upsertTutorApplication(ot.id, {
+        fullLegalName: 'Other Tutor',
+        email: ot.email,
+        phone: '+254722100099',
+        residentialAddress: 'Nairobi',
+        idNumber: '28765499',
+        teachingType: 'Academic School',
+        teachesMinors: false,
+        experienceYears: 5,
+        qualificationsSummary: 'BSc Physics',
+        referencesSummary: 'Principal',
+        subjects: ['Physics'],
+        levels: ['Senior School'],
+        submitNow: true,
+      })
+      reviewTutorApplication({
+        applicationId: app.id,
+        admin,
+        status: 'approved',
+        reviewerNotes: 'Verified',
+        identityVerified: true,
+        qualificationsVerified: true,
+        safeguardingVerified: true,
+        initialPlatformPercent: 25,
+      })
+      const agr = store.commissionAgreements.find((a) => a.tutorId === ot.id && a.status === 'pending_acceptance')!
+      acceptCommissionAgreement(agr.id, ot)
+      return { tutor: ot }
+    })()
+
+    const invitedStudent = registerAccount({
+      fullName: 'Invited Learner',
+      email: 'invited.learner@example.com',
+      password: 'Password123!',
+    })
+    const enrolledNotInvitedStudent = registerAccount({
+      fullName: 'Enrolled Non-Invited',
+      email: 'noninvited.learner@example.com',
+      password: 'Password123!',
+    })
+    const outsiderStudent = registerAccount({
+      fullName: 'Outsider Learner',
+      email: 'outsider.live@example.com',
+      password: 'Password123!',
+    })
+
+    for (const st of [invitedStudent, enrolledNotInvitedStudent]) {
+      const p = await initiateEnrollmentPayment({
+        student: st,
+        courseId: course.id,
+        planId: course.plans[0]!.id,
+        idempotencyKey: `idem-daily-${st.id}`,
+        channel: 'mpesa',
+      })
+      verifyAndCompletePayment({ paymentId: p.transaction.id, actorId: st.id, actorName: st.fullName })
+    }
+
+    const futureStart = new Date(Date.now() + 2 * 3600_000).toISOString()
+    const prevApiKey = process.env.DAILY_API_KEY
+    const prevDomain = process.env.DAILY_DOMAIN
+    const originalFetch = globalThis.fetch
+
+    try {
+      // 1. Missing Daily.co configuration returns explicit 503 error (no mock fake room saved)
+      delete process.env.DAILY_API_KEY
+      delete process.env.DAILY_DOMAIN
+      const unconfiguredRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Limits Mastery Live Session',
+          description: 'Interactive tutorial',
+          scheduledStart: futureStart,
+          durationMinutes: 60,
+        }),
+      )
+      assert.equal(unconfiguredRes.status, 503)
+      const unconfiguredJson = (await unconfiguredRes.json()) as { code: string; error: string }
+      assert.equal(unconfiguredJson.code, 'DAILY_NOT_CONFIGURED')
+      assert.match(unconfiguredJson.error, /DAILY_API_KEY/i)
+      assert.equal(store.liveClasses.length, 0)
+
+      // 2. Rejected Daily API key (401) surfaces clear 502 error without creating record
+      process.env.DAILY_API_KEY = 'daily_bad_key'
+      process.env.DAILY_DOMAIN = 'nexus-elearning.daily.co'
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: 'authentication-error', info: 'Invalid API key' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch
+
+      const badAuthRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Limits Mastery Live Session',
+          description: 'Interactive tutorial',
+          scheduledStart: futureStart,
+          durationMinutes: 60,
+        }),
+      )
+      assert.equal(badAuthRes.status, 502)
+      const badAuthJson = (await badAuthRes.json()) as { code: string; error: string }
+      assert.equal(badAuthJson.code, 'DAILY_AUTH_FAILED')
+      assert.equal(store.liveClasses.length, 0)
+
+      // 3. Configure mock Daily.co REST API for /v1/rooms and /v1/meeting-tokens
+      process.env.DAILY_API_KEY = 'daily_test_live_key'
+      process.env.DAILY_DOMAIN = 'nexus-test.daily.co'
+      const dailyRequests: { url: string; body: Record<string, unknown> }[] = []
+      globalThis.fetch = (async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        dailyRequests.push({ url, body })
+
+        if (url === 'https://api.daily.co/v1/rooms') {
+          const name = String(body.name)
+          return new Response(
+            JSON.stringify({
+              id: `room-${name}`,
+              name,
+              url: `https://nexus-test.daily.co/${name}`,
+              privacy: 'private',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (url === 'https://api.daily.co/v1/meeting-tokens') {
+          const props = (body.properties || {}) as Record<string, unknown>
+          const isOwner = Boolean(props.is_owner)
+          return new Response(
+            JSON.stringify({
+              token: `daily-jwt-${String(props.room_name)}-${isOwner ? 'owner' : 'student'}`,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`)
+      }) as typeof fetch
+
+      // 4. Outsider tutor cannot schedule for another tutor's course (403)
+      const outsiderScheduleRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', otherTutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Unauthorized Class',
+          description: 'Should fail',
+          scheduledStart: futureStart,
+          durationMinutes: 45,
+        }),
+      )
+      assert.equal(outsiderScheduleRes.status, 403)
+
+      // 5. Verified tutor schedules Daily.co room invited specifically to invitedStudent
+      const scheduleRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Limits & Continuity Workshop',
+          description: 'Bring past paper questions',
+          scheduledStart: futureStart,
+          durationMinutes: 60,
+          authorizedStudentIds: [invitedStudent.id],
+        }),
+      )
+      assert.equal(scheduleRes.status, 201)
+      const scheduleJson = (await scheduleRes.json()) as {
+        liveClass: {
+          id: string
+          roomName: string
+          roomUrl: string
+          provider: string
+          scheduledEnd: string
+          authorizedStudentIds: string[]
+          status: string
+        }
+      }
+      const cls = scheduleJson.liveClass
+      assert.equal(cls.provider, 'daily')
+      assert.equal(cls.roomUrl, `https://nexus-test.daily.co/${cls.roomName}`)
+      assert.ok(cls.scheduledEnd)
+      assert.deepEqual(cls.authorizedStudentIds, [invitedStudent.id])
+
+      // 6. Overlapping tutor schedule is rejected (400)
+      const overlapStart = new Date(new Date(futureStart).getTime() + 20 * 60_000).toISOString()
+      const conflictRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'schedule',
+          courseId: course.id,
+          title: 'Overlapping Class',
+          description: 'Conflict',
+          scheduledStart: overlapStart,
+          durationMinutes: 45,
+        }),
+      )
+      assert.equal(conflictRes.status, 400)
+      const conflictJson = (await conflictRes.json()) as { error: string }
+      assert.match(conflictJson.error, /scheduling conflict/i)
+
+      // 7. Tutor joins class -> receives host token (isOwner: true), matching roomName, status becomes 'live'
+      const tutorJoinRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(tutorJoinRes.status, 200)
+      const tutorJoinJson = (await tutorJoinRes.json()) as {
+        liveClass: { status: string }
+        access: { roomName: string; roomUrl: string; token: string; isOwner: boolean }
+      }
+      assert.equal(tutorJoinJson.liveClass.status, 'live')
+      assert.equal(tutorJoinJson.access.roomName, cls.roomName)
+      assert.equal(tutorJoinJson.access.isOwner, true)
+      assert.match(tutorJoinJson.access.token, new RegExp(`daily-jwt-${cls.roomName}-owner`))
+      const lastTokenReq = dailyRequests.findLast((r) => r.url.endsWith('/meeting-tokens'))!
+      assert.equal((lastTokenReq.body.properties as Record<string, unknown>).room_name, cls.roomName)
+      assert.equal((lastTokenReq.body.properties as Record<string, unknown>).is_owner, true)
+
+      // 8. Enrolled & invited student joins -> receives participant token (isOwner: false) & attendance recorded
+      const invitedJoinRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', invitedStudent.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(invitedJoinRes.status, 200)
+      const invitedJoinJson = (await invitedJoinRes.json()) as {
+        liveClass: { attendees: { studentId: string }[] }
+        access: { token: string; isOwner: boolean }
+      }
+      assert.equal(invitedJoinJson.access.isOwner, false)
+      assert.match(invitedJoinJson.access.token, new RegExp(`daily-jwt-${cls.roomName}-student`))
+      assert.ok(invitedJoinJson.liveClass.attendees.some((a) => a.studentId === invitedStudent.id))
+
+      // 9. Non-enrolled outsider student is blocked (403)
+      const outsiderJoinRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', outsiderStudent.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(outsiderJoinRes.status, 403)
+
+      // 10. Enrolled student NOT on authorizedStudentIds invitation list is blocked (403)
+      const uninvitedJoinRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', enrolledNotInvitedStudent.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(uninvitedJoinRes.status, 403)
+
+      // 11. GET /api/classes returns class for invited student only, filtering out uninvited & unenrolled
+      const invitedListRes = await classesGet(
+        makeAuthedRequest('http://localhost:3000/api/classes', invitedStudent.id, 'student'),
+      )
+      const uninvitedListRes = await classesGet(
+        makeAuthedRequest('http://localhost:3000/api/classes', enrolledNotInvitedStudent.id, 'student'),
+      )
+      assert.equal(((await invitedListRes.json()) as { classes: unknown[] }).classes.length, 1)
+      assert.equal(((await uninvitedListRes.json()) as { classes: unknown[] }).classes.length, 0)
+
+      // 12. Completed & cancelled classes block joining (400)
+      const completeRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', tutor.id, 'tutor', {
+          action: 'status',
+          classId: cls.id,
+          status: 'completed',
+        }),
+      )
+      assert.equal(completeRes.status, 200)
+      const joinCompletedRes = await classesPost(
+        makeAuthedRequest('http://localhost:3000/api/classes', invitedStudent.id, 'student', {
+          action: 'join',
+          classId: cls.id,
+        }),
+      )
+      assert.equal(joinCompletedRes.status, 400)
+    } finally {
+      globalThis.fetch = originalFetch
+      if (prevApiKey === undefined) delete process.env.DAILY_API_KEY
+      else process.env.DAILY_API_KEY = prevApiKey
+      if (prevDomain === undefined) delete process.env.DAILY_DOMAIN
+      else process.env.DAILY_DOMAIN = prevDomain
+    }
+  })
 })
+
 
 

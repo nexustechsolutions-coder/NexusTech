@@ -15,15 +15,46 @@ export default async function TutorClassesPage() {
   const courses = store.courses.filter((c) => userIds.has(c.tutorId))
   const classes = store.liveClasses.filter((c) => userIds.has(c.tutorId))
 
+  const enrolledStudentsByCourse: Record<
+    string,
+    { studentId: string; studentName: string; email: string }[]
+  > = {}
+  for (const course of courses) {
+    const activeEnrollments = store.enrollments.filter(
+      (e) => e.courseId === course.id && e.status === 'active',
+    )
+    const seen = new Set<string>()
+    enrolledStudentsByCourse[course.id] = activeEnrollments
+      .map((enr) => {
+        const stu = store.users.find(
+          (u) => u.id === enr.studentId || u.firebaseUid === enr.studentId,
+        )
+        return {
+          studentId: enr.studentId,
+          studentName: stu?.fullName || enr.studentId,
+          email: stu?.email || '',
+        }
+      })
+      .filter((item) => {
+        if (seen.has(item.studentId)) return false
+        seen.add(item.studentId)
+        return true
+      })
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <div>
-        <h1 className="text-2xl font-bold">Live Classes & Attendance</h1>
+        <h1 className="text-2xl font-bold">Live Classes & Daily.co Video</h1>
         <p className="text-sm text-muted-foreground">
-          Schedule classes, host live video classrooms directly inside Nexus E-Learning and record attendance.
+          Schedule classes with Daily.co rooms, invite enrolled learners, host live sessions, and track attendance.
         </p>
       </div>
-      <TutorClassesClient courses={courses} classes={classes} />
+      <TutorClassesClient
+        courses={courses}
+        classes={classes}
+        enrolledStudentsByCourse={enrolledStudentsByCourse}
+      />
     </div>
   )
 }
